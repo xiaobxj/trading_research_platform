@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>VOID · 量化研究工作台</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <a href="#content" class="skip">跳到主内容</a>
+    <header class="topbar">
+      <a class="brand" href="#overview" aria-label="VOID 研究总览">
+        <span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <b>VOID</b><span class="brandline"></span
+        ><span class="brandtext">量化研究工作台</span>
+      </a>
+      <span class="connection" id="connection"><i></i>正在连接</span>
+      <button
+        class="mobile-nav"
+        id="menu"
+        aria-label="打开导航"
+        aria-expanded="false"
+      >
+        ☰
+      </button>
+    </header>
+    <aside class="sidebar" id="sidebar">
+      <nav id="navigation" aria-label="工作台导航"></nav>
+      <div class="sidefoot">
+        <span class="terminal-icon">›_</span>
+        <div><strong>本机工作区</strong><small>localhost</small></div>
+      </div>
+    </aside>
+    <main id="content" tabindex="-1">
+      <p class="loading">正在读取工作区…</p>
+    </main>
+    <dialog id="dialog"><div id="dialog-body"></div></dialog>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>

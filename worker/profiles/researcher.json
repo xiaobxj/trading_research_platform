@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "id": "researcher",
+  "executor": "codex",
+  "workflow": "strategy_research",
+  "skills": ["research"]
+}
