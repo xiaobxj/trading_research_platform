@@ -70,3 +70,9 @@ Worker 配置可通过 `workflow` 指定平台执行协议。默认的 `strategy
 ```
 
 任务详情的 `artifacts` 是 `[{round,content}]`。策略研究任务的交付物通过 `runs` 引用。两个工作流共用相同的 worker 管理接口。
+
+## 工作台开发对话
+
+`GET /api/maintenance/models` 返回已登录 Codex 的模型目录。每个模型返回 id、label、efforts、default_effort 和 is_default。`POST /api/maintenance` 接收可选的 title、model 和 effort，返回本地对话编号。第一次发送消息时建立原生 Codex thread。
+
+`POST /api/maintenance/<id>/turn` 接收 `{"message":"请检查……","model":"…","effort":"…"}`，返回 202。模型与强度可逐轮切换，省略时使用会话当前设置。在这个 checkout 下以 workspace-write 权限执行，回复与执行动态写入本机 SQLite。`GET /api/maintenance` 列出对话与工作目录，`GET /api/maintenance/<id>` 返回 messages 和原生 thread_id。`POST /api/maintenance/<id>/cancel {}` 请求中断当前轮次。再次发送消息会续接已有 thread。

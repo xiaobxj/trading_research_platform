@@ -12,7 +12,7 @@ from backtest import engine, exchange
 from database import catalog as data
 from skillhub import registry
 from strategy import library
-from workbench import store
+from workbench import maintenance, store
 from worker import manager
 
 ASSETS = Path(__file__).parent / "static"
@@ -79,6 +79,14 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict):
                 raise ValueError("需要 JSON 对象")
+            fields = path.strip("/").split("/")
+            if path == "/api/maintenance":
+                return self.reply(maintenance.create(**body), 201)
+            if len(fields) == 4 and fields[:2] == ["api", "maintenance"]:
+                if fields[3] == "turn":
+                    return self.reply(maintenance.send(fields[2], **body), 202)
+                if fields[3] == "cancel":
+                    return self.reply(maintenance.stop(fields[2]))
             if path == "/api/import":
                 return self.reply(data.load_dataset(**body), 201)
             if path == "/api/runs":
@@ -110,12 +118,22 @@ class Handler(BaseHTTPRequestHandler):
                         body.get("workflow", "strategy_research"),
                     )
                 )
-            fields = path.strip("/").split("/")
             if len(fields) == 4 and fields[:2] == ["api", "tasks"]:
                 if fields[3] == "continue":
                     return self.reply(manager.resume(fields[2], body["message"]), 202)
                 if fields[3] == "cancel":
                     return self.reply(manager.cancel(fields[2]))
+        elif path == "/api/maintenance":
+            return self.reply(
+                {"cwd": str(store.ROOT), "chats": store.items(maintenance.KIND)}
+            )
+        elif path == "/api/maintenance/models":
+            return self.reply({"models": maintenance.models()})
+        elif (
+            path.startswith("/api/maintenance/")
+            and len(path.strip("/").split("/")) == 3
+        ):
+            return self.reply(maintenance.detail(path.split("/")[-1]))
         elif path == "/api/state":
             return self.reply(overview())
         elif path == "/api/health":
@@ -186,5 +204,6 @@ def serve(port=8768):
         raise SystemExit("这个数据目录已有工作台服务")
     server = ThreadingHTTPServer(("127.0.0.1", int(port)), Handler)
     manager.interrupt_stale()
+    maintenance.init()
     print(f"VOID 工作台 http://127.0.0.1:{port}", flush=True)
     server.serve_forever()

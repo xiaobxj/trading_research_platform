@@ -19,6 +19,7 @@ const navSections = [
       ["overview", "工作台总览", "home"],
       ["tasks", "研究任务", "agent"],
       ["runs", "回测实验", "chart"],
+      ["maintenance", "工作台维护", "code"],
     ],
   ],
   [
@@ -712,6 +713,301 @@ function library(page) {
     }</div>`
   );
 }
+
+const maintenance = (() => {
+  const drafts = new Map();
+  let models = [],
+    current = null,
+    posting = false,
+    activePoll = 0;
+  const labels = {
+    idle: "就绪",
+    running: "执行中",
+    cancelling: "正在中断",
+    failed: "执行失败",
+    interrupted: "已中断",
+  };
+  const efforts = {
+    minimal: "最低",
+    low: "低",
+    medium: "中",
+    high: "高",
+    xhigh: "很高",
+    max: "最大",
+    ultra: "超高",
+  };
+  function defaultModel(id) {
+    return rowId(models, id) || models.find((m) => m.is_default) || models[0];
+  }
+  function selectModelOptions(selected) {
+    return optionList(models, selected, (model) => model.label || model.id);
+  }
+  function bindEfforts(modelSelect, effortSelect, prior) {
+    function fill(previous) {
+      const model = rowId(models, modelSelect.value),
+        options = model?.efforts || [];
+      const chosen = options.includes(previous)
+        ? previous
+        : model?.default_effort;
+      effortSelect.innerHTML = options
+        .map(
+          (e) =>
+            `<option value="${h(e)}" ${e === chosen ? "selected" : ""}>${h(efforts[e] || e)} · ${h(e)}</option>`,
+        )
+        .join("");
+      effortSelect.disabled = options.length === 0;
+    }
+    fill(prior);
+    modelSelect.addEventListener("change", () => fill(effortSelect.value));
+  }
+  function newChat() {
+    if (!models.length) {
+      toast("没有可用的 Codex 模型。请刷新模型列表。", true);
+      return;
+    }
+    const model = defaultModel(current?.model);
+    const fields =
+      field("会话名称", input("title", "", "placeholder=可选"), true) +
+      field("模型", select("model", selectModelOptions(model.id))) +
+      field("推理强度", select("effort", ""));
+    form("新建维护会话", fields, "创建会话", async (fd) => {
+      const body = Object.fromEntries(fd.entries());
+      if (!body.title?.trim()) delete body.title;
+      const chat = await api("maintenance", body);
+      return () => go("maintenance", chat.id);
+    });
+    bindEfforts(
+      $("[name=model]", dialogBody),
+      $("[name=effort]", dialogBody),
+      current?.effort || model.default_effort,
+    );
+  }
+  function chatList(chats, selected) {
+    return chats.length
+      ? `<nav aria-label="维护会话列表" class="chat-list">${chats
+          .map(
+            (c) =>
+              `<a class="chat-link ${c.id === selected ? "chosen" : ""}" href="#maintenance/${encodeURIComponent(c.id)}" ${c.id === selected ? 'aria-current="page"' : ""}><strong>${h(c.title || "维护会话")}</strong><small>${h(renderDate(c.updated_at))} · ${h(labels[c.status] || c.status)}</small></a>`,
+          )
+          .join("")}</nav>`
+      : empty("还没有维护会话。");
+  }
+  function messages(chat) {
+    const rows = chat?.messages || [];
+    if (!rows.length) return empty("发送第一条消息开始维护工作区。");
+    return rows
+      .map((m) => {
+        const role = [
+          "user",
+          "assistant",
+          "activity",
+          "system",
+          "error",
+        ].includes(m.role)
+          ? m.role
+          : "system";
+        const sender = {
+          user: "你",
+          assistant: "Codex",
+          activity: "执行动态",
+          system: "会话",
+          error: "错误",
+        }[role];
+        return `<article class="chat-msg ${role}"><div class="msg-meta"><b>${sender}</b><time>${h(renderDate(m.time))}</time>${m.model ? `<small>${h(m.model)}${m.effort ? " · " + h(m.effort) : ""}</small>` : ""}</div><div class="msg-body">${h(m.text)}</div></article>`;
+      })
+      .join("");
+  }
+  function panelHtml(index, chat, modelError) {
+    const model = defaultModel(chat?.model),
+      id = chat?.id || "",
+      draft = drafts.get(id);
+    const profile = draft?.model || model?.id;
+    return (
+      head("工作台维护", btn("新建会话", "new-chat", "", "primary", "plus")) +
+      `<div class="maintenance-layout" data-chat="${h(id)}">
+      <section class="panel chat-sidebar"><div class="panelhead"><h2>Codex 会话</h2></div><div id="chat-index">${chatList(index.chats, id)}</div></section>
+      <section class="panel chat-main"><div class="panelhead"><h2 id="chat-title">${h(chat?.title || "新会话")}</h2><span id="chat-status"></span></div>
+      <p class="chat-cwd"><span>工作目录</span> <code>${h(index.cwd)}</code></p>
+      <div id="chat-log" role="log" aria-live="polite" aria-label="对话与执行动态"></div>
+      <form id="chat-composer"><div class="chat-controls">
+      ${field("模型", `<select name="model" aria-label="会话模型">${selectModelOptions(profile)}</select>`)}
+      ${field("推理强度", '<select name="effort" aria-label="会话推理强度"></select>')}
+      </div>
+      <label class="field">消息<textarea required rows="3" name="message" placeholder="描述需要检查或修改的工作台功能…">${h(draft?.text || "")}</textarea></label>
+      <p id="chat-error" class="errorbox" role="alert" ${modelError ? "" : "hidden"}>${h(modelError || "")}</p>
+      <div class="chat-actions"><span class="subtle mono" id="chat-thread">${h(chat?.thread_id || "")}</span><div class="actions"><button type="button" class="btn danger" id="chat-cancel" hidden>中断执行</button><button class="btn primary" id="chat-send">发送消息</button></div></div></form></section></div>`
+    );
+  }
+  function update(chat, initial = false) {
+    const log = $("#chat-log");
+    if (!log) return;
+    const previous = current;
+    current = chat;
+    const nearEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 55;
+    if (
+      initial ||
+      JSON.stringify(previous?.messages) !== JSON.stringify(chat?.messages)
+    ) {
+      log.innerHTML = messages(chat);
+      if (initial || nearEnd) log.scrollTop = log.scrollHeight;
+    }
+    const busy = ["running", "cancelling"].includes(chat?.status);
+    $("#chat-status").innerHTML = chat
+      ? tag(
+          labels[chat.status] || chat.status,
+          chat.status === "failed" ? "error" : busy ? "warn" : "",
+        )
+      : "";
+    $("#chat-title").textContent = chat?.title || "新会话";
+    $("#chat-thread").textContent = chat?.thread_id || "";
+    $("#chat-send").disabled = busy || posting || !models.length;
+    $("#chat-send").textContent = busy
+      ? "正在执行…"
+      : posting
+        ? "正在发送…"
+        : "发送消息";
+    $("#chat-cancel").hidden = !busy;
+    $("#chat-cancel").disabled = posting || chat?.status === "cancelling";
+  }
+  function errorText(msg) {
+    const el = $("#chat-error");
+    if (el) {
+      el.textContent = msg;
+      el.hidden = !msg;
+    }
+  }
+  async function load(id, ticket) {
+    const [index, modelList] = await Promise.all([
+      api("maintenance"),
+      api("maintenance/models").catch((e) => ({
+        models: [],
+        error: e.message,
+      })),
+    ]);
+    if (ticket !== paint) return;
+    const key = id || index.chats[0]?.id;
+    const chat = key
+      ? await api("maintenance/" + encodeURIComponent(key))
+      : null;
+    if (ticket !== paint) return;
+    if (key && !id)
+      history.replaceState(null, "", "#maintenance/" + encodeURIComponent(key));
+    models = modelList.models || [];
+    main.innerHTML = panelHtml(index, chat, modelList.error);
+    const formEl = $("#chat-composer"),
+      box = formEl.elements.message;
+    const draft = drafts.get(key || "");
+    bindEfforts(
+      formEl.elements.model,
+      formEl.elements.effort,
+      draft?.effort || chat?.effort || defaultModel()?.default_effort,
+    );
+    const save = () =>
+      drafts.set(key || "", {
+        text: box.value,
+        model: formEl.elements.model.value,
+        effort: formEl.elements.effort.value,
+      });
+    formEl.oninput = save;
+    formEl.onchange = save;
+    update(chat, true);
+    formEl.onsubmit = async (e) => {
+      e.preventDefault();
+      if (posting || !box.value.trim() || $("#chat-send").disabled) return;
+      const text = box.value,
+        model = formEl.elements.model.value,
+        effort = formEl.elements.effort.value;
+      const chosen = { model, ...(effort ? { effort } : {}) };
+      posting = true;
+      activePoll++;
+      update(current);
+      errorText("");
+      let target = key;
+      try {
+        if (!target) target = (await api("maintenance", chosen)).id;
+        await api("maintenance/" + encodeURIComponent(target) + "/turn", {
+          message: text,
+          ...chosen,
+        });
+        if (box.value === text) box.value = "";
+        save();
+        if (!key) {
+          drafts.set(target, drafts.get(""));
+          drafts.delete("");
+          if (ticket === paint) go("maintenance", target);
+        } else if (ticket === paint) {
+          const updated = await api("maintenance/" + encodeURIComponent(key));
+          if (ticket === paint) update(updated);
+        }
+      } catch (error) {
+        if (ticket === paint) errorText(error.message);
+        if (!key && target) {
+          drafts.set(target, drafts.get("") || { text, model, effort });
+          if (ticket === paint) {
+            toast(error.message, true);
+            go("maintenance", target);
+          }
+        }
+      } finally {
+        posting = false;
+        if (ticket === paint) update(current);
+      }
+    };
+    $("#chat-cancel").onclick = async () => {
+      if (posting || !current) return;
+      posting = true;
+      activePoll++;
+      update(current);
+      try {
+        await api("maintenance/" + encodeURIComponent(key) + "/cancel", {});
+        if (ticket === paint) {
+          const updated = await api("maintenance/" + encodeURIComponent(key));
+          if (ticket === paint) update(updated);
+        }
+      } catch (error) {
+        if (ticket === paint) errorText(error.message);
+      } finally {
+        posting = false;
+        if (ticket === paint) update(current);
+      }
+    };
+  }
+  async function poll() {
+    const [page, key] = route();
+    if (
+      page !== "maintenance" ||
+      !$("#chat-composer") ||
+      posting ||
+      document.hidden ||
+      dialog.open
+    )
+      return;
+    const stamp = ++activePoll,
+      ticket = paint;
+    try {
+      const [index, chat] = await Promise.all([
+        api("maintenance"),
+        key
+          ? api("maintenance/" + encodeURIComponent(key))
+          : Promise.resolve(null),
+      ]);
+      if (ticket !== paint || stamp !== activePoll || posting) return;
+      if (!key && index.chats[0]) {
+        if (!$("#chat-composer").elements.message.value.trim())
+          go("maintenance", index.chats[0].id);
+        return;
+      }
+      const indexEl = $("#chat-index"),
+        list = chatList(index.chats, key);
+      if (indexEl.innerHTML !== list) indexEl.innerHTML = list;
+      update(chat);
+    } catch (error) {
+      if (ticket === paint && stamp === activePoll) errorText(error.message);
+    }
+  }
+  return { newChat, load, poll };
+})();
+
 async function render() {
   const ticket = ++paint;
   let [page, id, other] = route();
@@ -723,6 +1019,11 @@ async function render() {
   document.title = title + " · VOID";
   let html;
   try {
+    if (page === "maintenance") {
+      charts.clear();
+      await maintenance.load(id, ticket);
+      return;
+    }
     if (page === "overview") {
       const item = data.runs[0] ? await getRun(data.runs[0].id) : null;
       if (ticket !== paint) return;
@@ -1150,6 +1451,9 @@ async function act(action, id) {
     return;
   }
   switch (action) {
+    case "new-chat":
+      maintenance.newChat();
+      break;
     case "close":
       dialog.close();
       break;
@@ -1278,6 +1582,7 @@ async function bootstrap() {
   }
 }
 bootstrap();
+setInterval(maintenance.poll, 2400);
 setInterval(async () => {
   if (document.hidden || dialog.open || refreshing || inFlight) return;
   const page = route()[0] || "overview";
