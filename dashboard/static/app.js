@@ -5,38 +5,26 @@ const main = $("#content"),
   dialogBody = $("#dialog-body");
 const data = {
   datasets: [],
-  runs: [],
   tasks: [],
   skills: [],
   workers: [],
+  workflows: [],
   strategies: [],
   catalog: {},
 };
-const navSections = [
-  [
-    "研究空间",
-    [
-      ["overview", "工作台总览", "home"],
-      ["tasks", "研究任务", "agent"],
-      ["runs", "回测实验", "chart"],
-      ["maintenance", "工作台维护", "code"],
-    ],
-  ],
-  [
-    "模块管理",
-    [
-      ["data", "行情数据库", "db"],
-      ["strategies", "策略开发", "code"],
-      ["skills", "Skill Hub", "book"],
-      ["workers", "Worker 管理", "cpu"],
-    ],
-  ],
+const navItems = [
+  ["overview", "总览", "home"],
+  ["tasks", "worker 列表", "agent"],
+  ["maintenance", "工作台维护", "code"],
+  ["data", "数据", "db"],
+  ["strategies", "策略", "code"],
+  ["skills", "Skill Hub", "book"],
+  ["workers", "Worker 管理", "cpu"],
 ];
 const paths = {
   home: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   agent:
     "M6 7h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z M12 4v3 M8 12h.01 M16 12h.01 M9 16h6 M1 11v4 M23 11v4",
-  chart: "M3 3v17h18 M6 14l4-4 4 2 6-7",
   db: "M4 6c0-4 16-4 16 0s-16 4-16 0z M4 6v6c0 4 16 4 16 0V6 M4 12v6c0 4 16 4 16 0v-6",
   code: "M8 7l-5 5 5 5 M16 7l5 5-5 5 M14 4l-4 16",
   book: "M4 4h6c1 0 2 1 2 2v14c0-2-2-3-4-3H3V5a1 1 0 0 1 1-1z M12 6c0-1 1-2 2-2h6a1 1 0 0 1 1 1v12h-5c-2 0-4 1-4 3",
@@ -47,7 +35,6 @@ const paths = {
   down: "M12 3v12 M7 10l5 5 5-5 M4 15v5h16v-5",
   layers: "M3 8l9-5 9 5-9 5z M3 12l9 5 9-5 M3 16l9 5 9-5",
   play: "M7 4l13 8-13 8z",
-  compare: "M3 7h16 M15 3l4 4-4 4 M21 17H5 M9 13l-4 4 4 4",
   clock: "M12 3a9 9 0 1 1-.01 0 M12 7v6l4 2",
 };
 function icon(key) {
@@ -66,9 +53,6 @@ function n(v, places = 0) {
   return v !== null && v !== undefined && Number.isFinite(Number(v))
     ? Number(v).toLocaleString("zh-CN", { maximumFractionDigits: places })
     : "—";
-}
-function pct(v, signed = false) {
-  return v == null ? "—" : `${signed && v > 0 ? "+" : ""}${n(v, 2)}%`;
 }
 function renderDate(v) {
   if (!v) return "—";
@@ -156,15 +140,10 @@ let paint = 0,
   online = false,
   toastTimer,
   refreshing = false,
-  lastRun = null,
   catalogQuery = "",
   catalogPeriod = "",
   catalogOffset = 0,
-  fillOffset = 0,
-  fillKey = "",
   inFlight = false;
-const cache = new Map(),
-  charts = new Map();
 async function api(path, body) {
   const opt =
     body === undefined
@@ -181,10 +160,13 @@ async function api(path, body) {
   } catch {
     throw Error(`服务器返回 HTTP ${response.status}`);
   }
-  if (!response.ok || obj.error)
-    throw Error(
+  if (!response.ok || obj.error) {
+    const error = Error(
       typeof obj.error === "string" ? obj.error : obj.detail || "服务请求失败",
     );
+    error.status = response.status;
+    throw error;
+  }
   return obj;
 }
 function toast(msg, fail = false) {
@@ -204,195 +186,47 @@ function connection(ok) {
 async function state() {
   const next = await api("state");
   Object.assign(data, next);
+  data.workflows = (next.workflows || []).filter(w => w.id !== w.handler);
   connection(true);
 }
-async function getRun(id) {
-  if (!cache.has(id)) {
-    const item = await api("runs/" + encodeURIComponent(id));
-    cache.set(id, item);
-    if (cache.size > 5) cache.delete(cache.keys().next().value);
-  }
-  return cache.get(id);
-}
 function nav(page) {
-  $("#navigation").innerHTML = navSections
+  $("#navigation").innerHTML = navItems
     .map(
-      ([label, items]) =>
-        `<div class="navgroup">${label}</div>${items.map(([id, name, key]) => `<a href="#${id}" class="navitem ${page === id ? "active" : ""}" ${page === id ? 'aria-current="page"' : ""}>${icon(key)}${name}</a>`).join("")}`,
+      ([id, name, key]) =>
+        `<a href="#${id}" class="navitem ${page === id ? "active" : ""}" ${page === id ? 'aria-current="page"' : ""}>${icon(key)}${name}</a>`,
     )
     .join("");
 }
-function runTable(runs) {
+function executionsOf(task) {
+  return task.executions ?? [{
+    id: task.id, kind: "legacy", instruction: task.goal, status: task.status,
+    created_at: task.created_at, finished_at: isActive(task.status) ? null : task.updated_at,
+    rounds: task.rounds, result: task.result,
+  }];
+}
+function executionKind(kind) {
+  return {submit: "首次运行", continue: "继续会话", legacy: "历史任务汇总"}[kind];
+}
+function executionTable(tasks, limit) {
+  const rows = tasks.flatMap(task =>
+    executionsOf(task).slice().reverse().map(execution => ({task, execution}))
+  ).sort((a, b) => b.execution.created_at.localeCompare(a.execution.created_at));
   return table(
-    ["实验名称", "来源", "总收益率", "最大回撤", "成交笔数", "创建时间"],
-    runs.map((r) => [
-      `<span class="primarycell">${linked("runs", r.id, r.name)}</span><small class="muteline mono">${h(r.id)}</small>`,
-      tag(r.task_id ? "Worker" : "手动"),
-      `<span class="num ${r.metrics.return_pct >= 0 ? "positive" : "negative"}">${pct(r.metrics.return_pct, true)}</span>`,
-      `<span class="num">${pct(r.metrics.max_drawdown_pct)}</span>`,
-      `<span class="num">${n(r.metrics.trades)}</span>`,
-      `<span class="num">${h(renderDate(r.created_at))}</span>`,
+    ["本次指令", "Worker", "运行方式", "状态", "轮数", "发起时间"],
+    rows.slice(0, limit ?? rows.length).map(({task, execution}) => [
+      `<a href="#tasks/${encodeURIComponent(task.id)}/${encodeURIComponent(execution.id)}">${h(execution.instruction.length > 100 ? execution.instruction.slice(0, 100) + "…" : execution.instruction)}</a>`,
+      h(task.worker_id || "—"),
+      h(executionKind(execution.kind)),
+      status(execution.status),
+      h(execution.rounds),
+      h(renderDate(execution.created_at)),
     ]),
-    "尚无回测，导入 K 线后即可运行基线策略。",
+    "尚无 Worker 运行记录。",
   );
 }
-function taskTable(items) {
-  return table(
-    ["研究目标", "Worker", "状态", "创建时间"],
-    items.map((t) => [
-      linked("tasks", t.id, t.goal),
-      h(t.worker_id || "—"),
-      status(t.status),
-      h(renderDate(t.created_at)),
-    ]),
-    "尚无研究任务。可从任一回测报告创建任务。",
-  );
-}
-function seriesFrom(run) {
-  const initial = Number(run.capital || run.equity?.[0]?.equity);
-  if (!initial) return [];
-  return (run.equity || [])
-    .map((p) => [
-      Date.parse(String(p.time).replace(" ", "T")),
-      100 * (p.equity / initial - 1),
-    ])
-    .filter((p) => p.every(Number.isFinite));
-}
-const colors = ["#d8ee90", "#93d5dc"];
-function chart(runs, title = "累计收益曲线") {
-  const id = "plot-" + charts.size;
-  const lines = runs.filter(Boolean).map((r, i) => ({
-    name: r.name || r.id,
-    values: seriesFrom(r),
-    color: colors[i],
-    id: r.id,
-  }));
-  charts.set(id, lines);
-  return `<section class="chart-card"><div class="panelhead"><h2>${h(title)}</h2>${tag("累计收益率 · %")}</div><div class="plot" id="${id}" aria-label="${h(title)}"></div><div class="chart-foot">${lines.map((l) => `<span class="legend"><i style="background:${l.color}"></i>${h(l.name)}</span>`).join("")}</div></section>`;
-}
-function plotAll() {
-  for (const [id, lines] of charts) {
-    const host = document.getElementById(id);
-    if (!host) continue;
-    const active = lines.filter((l) => l.values.length);
-    if (!active.length) {
-      host.innerHTML = empty("运行第一次回测后，曲线会显示在这里。");
-      continue;
-    }
-    const width = Math.max(host.clientWidth, 220),
-      height = Math.max(host.clientHeight, 140),
-      left = 47,
-      right = 12,
-      top = 12,
-      bottom = 23;
-    let minX = Infinity,
-      maxX = -Infinity,
-      minY = 0,
-      maxY = 0;
-    active.forEach((line) =>
-      line.values.forEach(([x, y]) => {
-        minX = Math.min(minX, x);
-        maxX = Math.max(maxX, x);
-        minY = Math.min(minY, y);
-        maxY = Math.max(maxY, y);
-      }),
-    );
-    if (minX === maxX) maxX++;
-    if (minY === maxY) {
-      minY -= 0.5;
-      maxY += 0.5;
-    }
-    const pad = (maxY - minY) * 0.05;
-    maxY += pad;
-    minY -= pad;
-    const x = (t) =>
-        left + ((t - minX) / (maxX - minX)) * (width - left - right),
-      y = (v) => top + ((maxY - v) / (maxY - minY)) * (height - top - bottom);
-    const label = (tx, ty, s, anchor = "start") =>
-      `<text x="${tx}" y="${ty}" text-anchor="${anchor}" fill="#becdbf" font-family="monospace" font-size="10">${s}</text>`;
-    let grid = "";
-    for (let i = 0; i < 5; i++) {
-      const val = maxY - ((maxY - minY) * i) / 4,
-        py = y(val);
-      grid +=
-        `<path stroke="#466154" stroke-dasharray="2 4" d="M${left} ${py}H${width - right}"/>` +
-        label(left - 6, py + 3, n(val, 1), "end");
-    }
-    const ticks = width < 430 ? 3 : 5;
-    for (let i = 0; i < ticks; i++) {
-      const t = minX + (i * (maxX - minX)) / (ticks - 1),
-        d = new Date(t),
-        date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-      grid += label(
-        x(t),
-        height - 3,
-        date,
-        i === 0 ? "start" : i === ticks - 1 ? "end" : "middle",
-      );
-    }
-    const paths = active
-      .map((line) => {
-        const values = line.values;
-        const stride = Math.max(1, Math.ceil(values.length / (width * 1.2))),
-          points = [];
-        for (let i = 0; i < values.length; i += stride) {
-          const bucket = values.slice(i, i + stride);
-          let low = bucket[0],
-            high = bucket[0];
-          for (const p of bucket) {
-            if (p[1] < low[1]) low = p;
-            if (p[1] > high[1]) high = p;
-          }
-          points.push(...[low, high].sort((a, b) => a[0] - b[0]));
-        }
-        points.unshift(values[0]);
-        points.push(values[values.length - 1]);
-        const d = points
-          .map(
-            (p, i) =>
-              (i ? "L" : "M") + x(p[0]).toFixed(1) + " " + y(p[1]).toFixed(1),
-          )
-          .join("");
-        return `<path d="${d}" fill="none" stroke="${line.color}" stroke-width="1.8" stroke-linejoin="round"/>`;
-      })
-      .join("");
-    host.innerHTML = `<svg role="img" aria-label="累计收益率随时间变化" viewBox="0 0 ${width} ${height}">${grid}${paths}</svg><span class="tip" hidden></span>`;
-    const tip = $(".tip", host);
-    host.onpointerleave = () => (tip.hidden = true);
-    host.onpointermove = (e) => {
-      const px = e.clientX - host.getBoundingClientRect().left;
-      const t = minX + ((px - left) / (width - left - right)) * (maxX - minX);
-      let texts = [];
-      for (const line of active) {
-        const a = line.values;
-        if (t < a[0][0] || t > a[a.length - 1][0]) continue;
-        let lo = 0,
-          hi = a.length - 1;
-        while (lo < hi) {
-          const m = Math.ceil((lo + hi) / 2);
-          if (a[m][0] <= t) lo = m;
-          else hi = m - 1;
-        }
-        texts.push(line.name + " " + pct(a[lo][1], true));
-      }
-      if (!texts.length) {
-        tip.hidden = true;
-        return;
-      }
-      tip.textContent =
-        new Date(t).toLocaleDateString("zh-CN") + " · " + texts.join(" / ");
-      tip.hidden = false;
-      tip.style.left =
-        Math.max(0, Math.min(width - tip.offsetWidth, px + 10)) + "px";
-      tip.style.top = "0";
-    };
-  }
-}
-function overview(run) {
-  const ds = rowId(data.datasets, run?.dataset_id) || data.datasets[0];
-  const acts =
-    btn("新建回测", "new-run", "", "", "play") +
-    btn("研究任务", "new-task", "", "primary", "plus");
+function overview() {
+  const ds = data.datasets[0];
+  const acts = btn("新建研究任务", "new-task", "", "primary", "plus");
   const summary = ds
     ? info([
         ["数据集", h(ds.name)],
@@ -409,151 +243,38 @@ function overview(run) {
       ])
     : empty("先导入本地行情文件。", btn("导入数据", "import", "", "", "down"));
   return (
-    head("研究总览", acts) +
-    `<section class="stats">${stat("数据集版本", n(data.datasets.length), "db")}${stat("回测实验", n(data.runs.length), "chart")}${stat("运行中任务", n(data.tasks.filter((t) => isActive(t.status)).length), "agent")}${stat("可用技能", n(data.skills.length), "book")}</section><div class="grid">${chart(run ? [run] : [], "最近实验表现")}${panel("研究数据", summary, btn("查看", "to-data", "", "quiet", "arrow"))}</div>` +
+    head("总览", acts) +
+    `<section class="stats">${stat("数据集版本", n(data.datasets.length), "db")}${stat("Worker", n(data.workers.length), "cpu")}${stat("运行中任务", n(data.tasks.filter((t) => isActive(t.status)).length), "agent")}${stat("可用技能", n(data.skills.length), "book")}</section>` +
+    panel("研究数据", summary, btn("查看", "to-data", "", "quiet", "arrow")) +
     panel(
-      "最近回测",
-      runTable(data.runs.slice(0, 5)),
-      btn("全部实验", "to-runs", "", "quiet", "arrow"),
-    ) +
-    panel(
-      "研究任务",
-      taskTable(data.tasks.slice(0, 3)),
-      btn("全部任务", "to-tasks", "", "quiet", "arrow"),
+      "worker 列表",
+      executionTable(data.tasks, 3),
+      btn("全部运行", "to-tasks", "", "quiet", "arrow"),
     )
   );
 }
-function runsPage() {
-  return (
-    head(
-      "回测实验",
-      btn("比较实验", "compare", "", "", "compare") +
-        btn("新建回测", "new-run", "", "primary", "plus"),
-    ) +
-    panel("实验记录", runTable(data.runs), tag(n(data.runs.length) + " 次运行"))
-  );
-}
-function runPage(r) {
-  const m = r.metrics,
-    orders = r.orders || [],
-    fills = r.fills || [];
-  if (fillKey !== r.id) {
-    fillOffset = 0;
-    fillKey = r.id;
-  }
-  lastRun = r;
-  const pageSize = 40;
-  const rows = fills
-    .slice(fillOffset, fillOffset + pageSize)
-    .map((f) => [
-      h(f.time),
-      h(f.symbol),
-      h(f.qty),
-      n(f.price, 5),
-      n(f.fee, 4),
-      h(
-        { roll_close: "换月平仓", roll_open: "换月开仓", signal: "策略信号" }[
-          f.reason
-        ] || f.reason,
-      ),
-    ]);
-  return (
-    head(
-      r.name,
-      `<a class="btn" download href="/api/runs/${encodeURIComponent(r.id)}/export">${icon("down")}导出实验</a>` +
-        btn("比较实验", "compare", r.id, "", "compare") +
-        btn("从此实验研究", "new-task", r.id, "primary", "plus"),
-      "回测实验",
-    ) +
-    `<section class="stats">${stat("总收益率", pct(m.return_pct, true), "chart")}${stat("最大回撤", pct(m.max_drawdown_pct), "down")}${stat("成交笔数", n(m.trades), "layers")}${stat("期末权益", n(m.end_equity, 2), "db")}</section><div class="grid">${chart([r])}${panel(
-      "运行配置",
-      info([
-        ["运行编号", h(r.id)],
-        ["策略", h(r.strategy_id)],
-        [
-          "数据集",
-          linked("data", r.dataset_id, r.dataset_name || r.dataset_id),
-        ],
-        ["初始资金", n(r.capital, 2)],
-        ["手续费 / 手", n(r.fee, 3)],
-        ["滑点 / 跳", n(r.slippage, 3)],
-        [
-          "关联任务",
-          r.task_id ? linked("tasks", r.task_id, "查看研究记录") : "手动运行",
-        ],
-      ]),
-    )}</div>` +
-    panel(
-      "成交明细",
-      table(
-        ["时间", "合约", "数量（带方向）", "成交价", "手续费", "原因"],
-        rows,
-        "本次运行没有成交。",
-      ) +
-        (fills.length > pageSize
-          ? `<div class="actions pager">${btn("上一页", "prev-fills", "", "slim")}<small>${fillOffset + 1} – ${Math.min(fillOffset + pageSize, fills.length)} / ${fills.length}</small>${btn("下一页", "next-fills", "", "slim")}</div>`
-          : ""),
-    ) +
-    panel(
-      "策略快照",
-      `<details><summary>查看参数与策略源码</summary><pre class="code">${h(JSON.stringify(r.params, null, 2))}\n\n${h(r.code)}</pre></details>` +
-        (orders.length
-          ? `<details class="sectiongap"><summary>查看信号记录（${orders.length}）</summary>${table(
-              ["信号时间", "合约", "目标仓位"],
-              orders
-                .slice(0, 100)
-                .map((o) => [h(o.signal_bar), h(o.symbol), h(o.target)]),
-              "",
-            )}<small class="subtle">显示前 ${Math.min(orders.length, 100)} 条</small></details>`
-          : ""),
-    )
-  );
-}
-function comparePage(a, b) {
-  if (!a || !b)
-    return (
-      head("比较实验", btn("选择实验", "compare", "", "primary", "compare")) +
-      empty("请选择两次回测。")
-    );
-  const metricRows = [
-    [
-      "累计收益率",
-      pct(a.metrics.return_pct, true),
-      pct(b.metrics.return_pct, true),
-    ],
-    [
-      "最大回撤",
-      pct(a.metrics.max_drawdown_pct),
-      pct(b.metrics.max_drawdown_pct),
-    ],
-    ["成交笔数", n(a.metrics.trades), n(b.metrics.trades)],
-    ["总交易成本", n(a.metrics.costs, 2), n(b.metrics.costs, 2)],
-    ["策略", a.strategy_id, b.strategy_id],
-    ["数据版本", a.dataset_id, b.dataset_id],
-    ["参数", JSON.stringify(a.params), JSON.stringify(b.params)],
-  ];
-  return (
-    head("比较实验", btn("重新选择", "compare", "", "", "compare")) +
-    chart([a, b], "累计收益对比") +
-    `<div class="sectiongap">${panel("实验对照", table(["指标", a.name, b.name], metricRows.map((row) => row.map(h)).concat([["完整报告", linked("runs", a.id, "查看实验 A"), linked("runs", b.id, "查看实验 B")]]), ""))}</div>`
-  );
+function executionPage(task, id) {
+  const run = rowId(executionsOf(task), id);
+  if (!run) throw Error("找不到这条运行记录");
+  const title = run.kind === "legacy" ? "历史任务汇总" : "Worker 运行详情";
+  return head(title, linked("tasks", task.id, "查看任务与执行日志"), "worker 列表") +
+    panel("运行记录", info([
+      ["Worker", h(task.worker_id)],
+      ["所属任务", linked("tasks", task.id, task.goal)],
+      ["运行方式", h(executionKind(run.kind))],
+      ["状态", status(run.status)],
+      ["发起时间", h(renderDate(run.created_at))],
+      ["结束时间", h(renderDate(run.finished_at))],
+      ["轮数", h(run.rounds)],
+    ])) +
+    panel("本次指令", `<pre class="code">${h(run.instruction)}</pre>`) +
+    (run.result ? panel("运行结果", `<pre class="code">${h(run.result)}</pre>`) : "");
 }
 function taskPage(t) {
-  const runs = (t.runs || [])
-    .map((r) => (typeof r === "string" ? rowId(data.runs, r) : r))
-    .filter(Boolean);
-  const baseline = rowId(data.runs, t.baseline_run_id);
-  let actions = isActive(t.status)
+  const definition = t.workflow_definition || workflowFor(t.workflow || t.profile?.workflow);
+  const actions = isActive(t.status)
     ? btn("取消任务", "cancel", t.id, "danger")
-    : btn("继续会话", "continue", t.id, "primary", "plus");
-  if (baseline && runs.length)
-    actions += btn(
-      "对比基线",
-      "pair",
-      JSON.stringify([baseline.id, runs[runs.length - 1].id]),
-      "",
-      "compare",
-    );
+    : t.can_resume ? btn("继续会话", "continue", t.id, "primary", "plus") : "";
   const logs = (t.events || [])
     .map(
       (e) =>
@@ -561,16 +282,16 @@ function taskPage(t) {
     )
     .join("");
   return (
-    head("研究任务详情", actions, "研究任务") +
+    head("研究任务详情", actions, "worker 列表") +
     panel(
       "研究目标",
       `<h3 class="break">${h(t.goal)}</h3>${info([
         ["状态", status(t.status)],
         ["Worker", h(t.worker_id)],
-        ["工作流", h(workflowName(t.workflow || t.profile?.workflow))],
-        ["Codex 会话", h(t.thread_id || "尚未建立")],
+        ["工作流", h(definition?.name || t.workflow)],
+        ["执行器", h(t.profile?.executor || "codex")],
+        ["执行器会话", h(t.thread_id || "尚未建立")],
         ["迭代预算", h(t.max_rounds ?? "—")],
-        ["基线", baseline ? linked("runs", baseline.id, baseline.name) : "—"],
       ])}`,
     ) +
     panel(
@@ -579,9 +300,6 @@ function taskPage(t) {
         ? `<ol class="logs">${logs}</ol>`
         : empty("正在等待 worker 发送事件。"),
     ) +
-    ((t.workflow || t.profile?.workflow) === "report" && !runs.length
-      ? ""
-      : panel("关联回测", runTable(runs))) +
     (t.inputs && Object.keys(t.inputs).length
       ? panel(
           "任务输入",
@@ -612,11 +330,8 @@ function datasetPage(ds) {
   return (
     head(
       ds.name,
-      btn("预览行情", "rows", ds.id, "", "layers") +
-        (ds.kind === "bar"
-          ? btn("用此数据回测", "new-run", ds.id, "primary", "play")
-          : ""),
-      "行情数据库",
+      btn("预览行情", "rows", ds.id, "", "layers"),
+      "数据",
     ) +
     panel(
       "数据版本",
@@ -646,7 +361,7 @@ function dataPage(catalog) {
     total = catalog.total || 0;
   const form = `<form class="filters" id="catalog-filter"><label class="field">合约或路径<input name="q" placeholder="如 SHFE.au 或 derived" value="${h(catalogQuery)}"></label><label class="field compact">周期<select name="period"><option value="">全部周期</option>${(catalog.periods || []).map((p) => `<option ${p === catalogPeriod ? "selected" : ""}>${h(p)}</option>`).join("")}</select></label><button class="btn">查询</button></form>`;
   return (
-    head("行情数据库", btn("导入离线数据", "import", "", "primary", "down")) +
+    head("数据", btn("导入离线数据", "import", "", "primary", "down")) +
     panel(
       "已导入数据集",
       table(
@@ -677,41 +392,164 @@ function dataPage(catalog) {
     )
   );
 }
+const parameterTypes = { integer: "整数", number: "数值", boolean: "布尔值" };
+
+function strategyDescription(strategy) {
+  let description = strategy.description;
+  // Older services send the whole strategy file, including its module docstring.
+  if (description === undefined) {
+    const header =
+      /^\s*("""|'''|"|')((?:\\[\s\S]|(?!\1)[^\\])*)\1[ \t]*\r?\n\s*PARAMETERS\s*=/u.exec(
+        strategy.code || "",
+      );
+    if (header) {
+      const escapes = {
+        n: "\n",
+        r: "\r",
+        t: "\t",
+        "\\": "\\",
+        '"': '"',
+        "'": "'",
+      };
+      description = header[2].replace(/\\([nrt\\"'])/g, (_, c) => escapes[c]);
+    }
+  }
+  if (!description) {
+    return `<p class="subtle">此策略尚未填写形式化描述。</p>`;
+  }
+  return `<div class="strategy-rule"><strong>形式化描述</strong><p class="strategy-description">${h(description)}</p></div>`;
+}
+
+function strategyView(strategy) {
+  let params = "";
+  if (strategy.definition_error) {
+    params = `<p class="errorbox">${h(strategy.definition_error)}</p>`;
+  } else if (strategy.parameters?.length) {
+    const rows = strategy.parameters.map(p => [h(p.name), h(parameterTypes[p.type]), h(p.default), h(p.description)]);
+    params = `<details class="strategy-extra"><summary>参数定义（${rows.length}）</summary>${table(["参数", "类型", "默认值", "说明"], rows, "")}</details>`;
+  } else if (strategy.parameters) {
+    params = '<p class="subtle">无参数</p>';
+  }
+  return strategyDescription(strategy) + params +
+    `<details class="strategy-extra"><summary>底层代码实现</summary><pre class="code">${h(strategy.code)}</pre></details>`;
+}
+
+function skillCard(item) {
+  if (item.package_error)
+    return `<p class="errorbox">${h(item.package_error)}</p>`;
+  const description = (item.content || "")
+    .split("\n")
+    .find((s) => s.trim() && s.trim() !== "---" && !s.startsWith("name:"))
+    ?.replace(/^#+\s*|^description:\s*/, "")
+    .slice(0, 160);
+  const files = (item.files || []).map((f) => {
+    const query = new URLSearchParams({ path: f.path });
+    const url = "/api/skills/" + encodeURIComponent(item.id) + "/file?" + query;
+    return `<li><a download="${h(f.path.split("/").pop())}" href="${h(url)}">${h(f.path)}</a> <small>${n(f.size)} B</small></li>`;
+  });
+  return (
+    `<p class="subtle break">${h(description || "")}</p>` +
+    (files.length
+      ? `<details class="skill-files"><summary>包内文件（${n(files.length)}）</summary><ul>${files.join("")}</ul></details>`
+      : "")
+  );
+}
+
+function createSkill() {
+  if (!data.skill_package_version) {
+    guide(
+      "通过 skill-creator 创建",
+      "请在本轮对话结束后重启工作台服务，以启用技能包创建接口。",
+      "",
+    );
+    return;
+  }
+  const fields =
+    field(
+      "Skill ID",
+      input(
+        "id",
+        "",
+        'required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxlength="63" placeholder="quality-review"',
+      ),
+      true,
+      "使用小写字母、数字和连字符。此 ID 也是技能包的目录名。",
+    ) +
+    field(
+      "这个 Skill 用来做什么？",
+      '<textarea name="brief" required maxlength="64000" rows="5" placeholder="描述使用场景、输入和期望结果，可列出需要的脚本、模板或参考资料。"></textarea>',
+      true,
+    );
+  form("创建 Skill", fields, "开始创建", async (fd) => {
+    const chat = await api("skills/create", Object.fromEntries(fd));
+    return () => go("maintenance", chat.id);
+  });
+}
+
+function createStrategy() {
+  if (!data.strategy_creator) {
+    guide("创建策略", "请在本轮对话结束后重启工作台服务，以启用 strategy-create。", "");
+    return;
+  }
+  const fields =
+    field("新策略 ID", input("id", "", 'required maxlength="64" pattern="[a-zA-Z0-9][a-zA-Z0-9_\\-]{0,63}" placeholder="trend-following"'), true) +
+    field("策略规则或导入说明", '<textarea name="brief" maxlength="64000" rows="5" placeholder="描述入场、退出和仓位规则，或粘贴已有策略代码。"></textarea>', true) +
+    field("导入已有策略文件（可选）", '<input name="source" type="file" accept=".py,.json,.md,.txt,text/plain">', true, "支持 UTF-8 文本。选择文件后可直接开始导入。");
+  form("用 strategy-create 创建或导入策略", fields, "开始", async (fd) => {
+    const body = { id: fd.get("id"), brief: fd.get("brief").trim() };
+    const file = fd.get("source");
+    if (file?.name) {
+      if (file.size > 256000) throw Error("策略文件超过大小限制。");
+      try {
+        body.source = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+      } catch {
+        throw Error("请提供 UTF-8 编码的文本文件。");
+      }
+    }
+    if (!body.brief && !body.source?.trim()) throw Error("请填写策略规则或选择策略文件。");
+    const chat = await api("strategies/create", body);
+    return () => go("maintenance", chat.id);
+  });
+}
+
 function library(page) {
   const meta = {
-    strategies: ["策略开发", "策略", "strategy", "code"],
+    strategies: ["策略", "策略", "strategy", "code"],
     skills: ["Skill Hub", "Skill", "skill", "book"],
     workers: ["Worker 管理", "Worker", "worker", "cpu"],
   }[page];
   const [title, label, act, key] = meta;
+  const isStrategy = page === "strategies";
+  let actions = btn("新建 " + label, "edit-" + act, "", "primary", "plus");
+  if (isStrategy)
+    actions = btn("手动新建", "edit-strategy") + btn("用 strategy-create 创建或导入", "create-strategy", "", "primary", "plus");
+  else if (page === "skills")
+    actions = btn("手动新建", "edit-skill") + btn("通过 skill-creator 创建", "create-skill", "", "primary", "plus");
   return (
-    head(title, btn("新建 " + label, "edit-" + act, "", "primary", "plus")) +
-    `<div class="cardlist">${
+    head(title, actions) +
+    `<div class="cardlist${isStrategy ? " strategy-list" : ""}">${
       data[page]
         .map(
           (item) =>
-            `<article class="listcard"><div class="panelhead">${icon(key)}${tag(item.version ? item.version.slice(0, 10) : item.executor || "Codex")}</div><h3>${h(item.id)}</h3>${
+            `<article class="listcard"><div class="panelhead">${isStrategy ? `<h2>${h(item.id)}</h2>` : icon(key)}${tag(item.version ? item.version.slice(0, 10) : item.executor || "Codex")}</div>${isStrategy ? "" : `<h3>${h(item.id)}</h3>`}${
               page === "workers"
                 ? `<p class="subtle">工作流 · ${h(workflowName(item.workflow))}</p><p class="subtle">已绑定技能</p><div class="actions">${(item.skills || []).map((s) => tag(s)).join("")}</div>`
                 : page === "skills"
-                  ? `<p class="subtle break">${h(
-                      (item.content || "")
-                        .split("\n")
-                        .find(
-                          (s) =>
-                            s.trim() &&
-                            s.trim() !== "---" &&
-                            !s.startsWith("name:"),
-                        )
-                        ?.replace(/^#+\s*|^description:\s*/, "")
-                        .slice(0, 100) || "",
-                    )}</p>`
-                  : `<p class="subtle mono">target(bars, position, params)</p>`
-            }<div class="actions">${btn("编辑", "edit-" + act, item.id, "slim")}${page === "strategies" ? btn("运行回测", "strategy-run", item.id, "slim", "play") : ""}</div></article>`,
+                  ? skillCard(item)
+                  : strategyView(item)
+            }<div class="actions">${item.package_error ? "" : btn(page === "skills" ? "编辑 SKILL.md" : "编辑", "edit-" + act, item.id, "slim")}${page === "skills" && item.id === "strategy-create" && !item.package_error ? btn("用此 Skill 创建策略", "create-strategy", "", "slim", "plus") : ""}</div></article>`,
         )
         .join("") || empty("尚未创建。")
-    }</div>`
+    }</div>` +
+    (page === "workers" && data.executors ? workflowPanel() : "")
   );
+}
+
+function workflowPanel() {
+  return panel("工作流", table(["名称", "ID", "操作"], data.workflows.map(w => [
+    h(w.name) + (w.available === false ? "（协议已停用）" : ""), h(w.id),
+    btn("编辑", "edit-workflow", w.id, "slim"),
+  ]), "尚无工作流"), btn("新建工作流", "edit-workflow", "", "slim", "plus"));
 }
 
 const maintenance = (() => {
@@ -723,6 +561,7 @@ const maintenance = (() => {
   const labels = {
     idle: "就绪",
     running: "执行中",
+    publishing: "正在入库",
     cancelling: "正在中断",
     failed: "执行失败",
     interrupted: "已中断",
@@ -786,11 +625,49 @@ const maintenance = (() => {
     return chats.length
       ? `<nav aria-label="维护会话列表" class="chat-list">${chats
           .map(
-            (c) =>
-              `<a class="chat-link ${c.id === selected ? "chosen" : ""}" href="#maintenance/${encodeURIComponent(c.id)}" ${c.id === selected ? 'aria-current="page"' : ""}><strong>${h(c.title || "维护会话")}</strong><small>${h(renderDate(c.updated_at))} · ${h(labels[c.status] || c.status)}</small></a>`,
+            (c) => {
+              const title = h(c.title || "维护会话");
+              const busy = ["running", "cancelling", "publishing"].includes(c.status);
+              return `<div class="chat-row"><a class="chat-link ${c.id === selected ? "chosen" : ""}" href="#maintenance/${encodeURIComponent(c.id)}" ${c.id === selected ? 'aria-current="page"' : ""}><strong>${title}</strong><small>${h(renderDate(c.updated_at))} · ${h(labels[c.status] || c.status)}</small></a>
+                <button type="button" class="btn slim danger" data-act="remove-chat" data-id="${h(c.id)}" data-title="${title}" aria-label="移除会话：${title}" ${busy ? 'disabled title="请先中断执行或等待当前轮次结束"' : ""}>移除</button></div>`;
+            },
           )
           .join("")}</nav>`
       : empty("还没有维护会话。");
+  }
+  function removeChat(id, title) {
+    const el = form("移除会话", `<p class="field full">将从工作台永久移除「${h(title)}」及其消息记录。</p>`, "确认移除", async () => {
+      ++activePoll;
+      try {
+        await api("maintenance/" + encodeURIComponent(id) + "/remove", {});
+      } catch (error) {
+        if (error.status === 404)
+          throw Error("当前工作台服务尚未加载移除接口。请在维护轮次结束后重启服务，刷新页面再移除。");
+        throw error;
+      }
+      drafts.delete(id);
+      return async () => {
+        toast("会话已移除");
+        if (route()[0] === "maintenance") await render();
+      };
+    });
+    $('button[type="submit"]', el).className = "btn danger";
+  }
+  const markdown = new marked.Marked({
+    renderer: {
+      html({ text }) { return h(text); },
+      image({ text }) { return h(text); },
+    },
+  });
+  function replyHtml(text) {
+    return DOMPurify.sanitize(markdown.parse(text), {
+      ALLOWED_TAGS: [
+        "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol",
+        "li", "blockquote", "pre", "code", "a", "strong", "em", "del",
+        "table", "thead", "tbody", "tr", "th", "td",
+      ],
+      ALLOWED_ATTR: ["href", "title", "start", "align"],
+    });
   }
   function messages(chat) {
     const rows = chat?.messages || [];
@@ -813,7 +690,8 @@ const maintenance = (() => {
           system: "会话",
           error: "错误",
         }[role];
-        return `<article class="chat-msg ${role}"><div class="msg-meta"><b>${sender}</b><time>${h(renderDate(m.time))}</time>${m.model ? `<small>${h(m.model)}${m.effort ? " · " + h(m.effort) : ""}</small>` : ""}</div><div class="msg-body">${h(m.text)}</div></article>`;
+        const body = role === "assistant" ? replyHtml(m.text) : h(m.text);
+        return `<article class="chat-msg ${role}"><div class="msg-meta"><b>${sender}</b><time>${h(renderDate(m.time))}</time>${m.model ? `<small>${h(m.model)}${m.effort ? " · " + h(m.effort) : ""}</small>` : ""}</div><div class="msg-body">${body}</div></article>`;
       })
       .join("");
   }
@@ -822,21 +700,76 @@ const maintenance = (() => {
       id = chat?.id || "",
       draft = drafts.get(id);
     const profile = draft?.model || model?.id;
+    const authoring = chat?.strategy_id || chat?.skill_id;
+    const destination = chat?.strategy_id ? "策略库" : "Skill Hub";
     return (
-      head("工作台维护", btn("新建会话", "new-chat", "", "primary", "plus")) +
+      head(chat?.strategy_id ? "策略创作" : chat?.skill_id ? "Skill 创作" : "工作台维护", authoring
+        ? btn("返回" + destination, chat.strategy_id ? "to-strategies" : "to-skills") : btn("新建会话", "new-chat", "", "primary", "plus")) +
       `<div class="maintenance-layout" data-chat="${h(id)}">
       <section class="panel chat-sidebar"><div class="panelhead"><h2>Codex 会话</h2></div><div id="chat-index">${chatList(index.chats, id)}</div></section>
       <section class="panel chat-main"><div class="panelhead"><h2 id="chat-title">${h(chat?.title || "新会话")}</h2><span id="chat-status"></span></div>
-      <p class="chat-cwd"><span>工作目录</span> <code>${h(index.cwd)}</code></p>
+      <p class="chat-cwd">${authoring ? `<span>创作工具</span> <code>${h(chat.creator || "skill-creator")}</code> · ` : ""}<span>${authoring ? "草稿目录" : "工作目录"}</span> <code>${h(chat?.cwd || index.cwd)}</code></p>
       <div id="chat-log" role="log" aria-live="polite" aria-label="对话与执行动态"></div>
+      <div id="chat-questions"></div>
       <form id="chat-composer"><div class="chat-controls">
       ${field("模型", `<select name="model" aria-label="会话模型">${selectModelOptions(profile)}</select>`)}
       ${field("推理强度", '<select name="effort" aria-label="会话推理强度"></select>')}
       </div>
-      <label class="field">消息<textarea required rows="3" name="message" placeholder="描述需要检查或修改的工作台功能…">${h(draft?.text || "")}</textarea></label>
+      <label class="field">消息<textarea required rows="3" name="message" placeholder="${chat?.strategy_id ? "补充策略规则或参数…" : chat?.skill_id ? "补充需求，或继续修改技能包…" : "描述需要检查或修改的工作台功能…"}">${h(draft?.text || "")}</textarea></label>
       <p id="chat-error" class="errorbox" role="alert" ${modelError ? "" : "hidden"}>${h(modelError || "")}</p>
-      <div class="chat-actions"><span class="subtle mono" id="chat-thread">${h(chat?.thread_id || "")}</span><div class="actions"><button type="button" class="btn danger" id="chat-cancel" hidden>中断执行</button><button class="btn primary" id="chat-send">发送消息</button></div></div></form></section></div>`
+      <div class="chat-actions"><span class="subtle mono" id="chat-thread">${h(chat?.thread_id || "")}</span><div class="actions"><button type="button" class="btn danger" id="chat-cancel" hidden>中断执行</button><button class="btn primary" id="chat-send">发送消息</button>${authoring ? btn("保存到" + destination, "publish-draft", id) : ""}</div></div></form></section></div>`
     );
+  }
+  function questionForm(chatId, request) {
+    const el = document.createElement("form");
+    el.className = "chat-question";
+    el.dataset.request = request.id;
+    el.innerHTML = request.questions.map((q, i) => {
+      const options = q.options || [];
+      const choices = options.map((o, j) =>
+        `<label><input type="radio" name="choice-${i}" value="${j}" required> <span>${h(o.label)}${o.description ? `<small>${h(o.description)}</small>` : ""}</span></label>`
+      ).join("");
+      const custom = q.isSecret
+        ? `<input name="text-${i}" type="password" autocomplete="off" aria-label="保密回答">`
+        : `<textarea name="text-${i}" rows="2" aria-label="填写回答"></textarea>`;
+      return `<fieldset><legend>${h(q.question)}</legend>${choices}${options.length && q.isOther ? `<label><input type="radio" name="choice-${i}" value="other" required> 自行填写</label>` : ""}${!options.length || q.isOther ? custom : ""}</fieldset>`;
+    }).join("") + '<p class="errorbox" role="alert" hidden></p><button type="submit" class="btn primary">提交回答</button>';
+    request.questions.forEach((q, i) => {
+      const text = el.elements.namedItem("text-" + i);
+      if (!text) return;
+      if (!q.options?.length) text.required = true;
+      else {
+        text.disabled = true;
+        el.elements["choice-" + i].forEach(radio => radio.onchange = () => {
+          text.disabled = el.elements["choice-" + i].value !== "other";
+          text.required = !text.disabled;
+          if (!text.disabled) text.focus();
+        });
+      }
+    });
+    el.onsubmit = async e => {
+      e.preventDefault();
+      const button = el.querySelector("button"), error = el.querySelector(".errorbox");
+      if (button.disabled) return;
+      const values = new FormData(el);
+      const answers = Object.fromEntries(request.questions.map((q, i) => {
+        const choice = values.get("choice-" + i);
+        return [q.id, choice === null || choice === "other" ? values.get("text-" + i) : q.options[Number(choice)].label];
+      }));
+      button.disabled = true;
+      error.hidden = true;
+      try {
+        await api("maintenance/" + encodeURIComponent(chatId) + "/answer", {request_id: request.id, answers});
+        ++activePoll;
+        el.remove();
+        await poll();
+      } catch (err) {
+        error.textContent = err.message;
+        error.hidden = false;
+        button.disabled = false;
+      }
+    };
+    return el;
   }
   function update(chat, initial = false) {
     const log = $("#chat-log");
@@ -852,15 +785,26 @@ const maintenance = (() => {
       if (initial || nearEnd) log.scrollTop = log.scrollHeight;
     }
     const busy = ["running", "cancelling"].includes(chat?.status);
+    const requests = chat?.pending_questions || [];
+    const questions = $("#chat-questions");
+    for (const el of Array.from(questions.children)) {
+      if (!requests.some(r => r.id === el.dataset.request)) el.remove();
+    }
+    for (const request of requests) {
+      if (!Array.from(questions.children).some(el => el.dataset.request === request.id))
+        questions.append(questionForm(chat.id, request));
+    }
+    const publishing = chat?.status === "publishing";
+    const publishFailed = chat?.status === "idle" && !!chat.publish_error;
     $("#chat-status").innerHTML = chat
       ? tag(
-          labels[chat.status] || chat.status,
-          chat.status === "failed" ? "error" : busy ? "warn" : "",
+          requests.some(r => r.blocking) ? "等待回答" : chat.published_version ? (chat.strategy_id ? "已保存到策略库" : "已保存到 Skill Hub") : publishFailed ? "入库失败" : labels[chat.status] || chat.status,
+          chat.status === "failed" || publishFailed ? "error" : busy || publishing ? "warn" : "",
         )
       : "";
     $("#chat-title").textContent = chat?.title || "新会话";
     $("#chat-thread").textContent = chat?.thread_id || "";
-    $("#chat-send").disabled = busy || posting || !models.length;
+    $("#chat-send").disabled = busy || publishing || posting || !models.length;
     $("#chat-send").textContent = busy
       ? "正在执行…"
       : posting
@@ -868,12 +812,31 @@ const maintenance = (() => {
         : "发送消息";
     $("#chat-cancel").hidden = !busy;
     $("#chat-cancel").disabled = posting || chat?.status === "cancelling";
+    if (chat?.skill_id || chat?.strategy_id) {
+      const publish = $('[data-act="publish-draft"]');
+      publish.hidden = chat.status !== "idle" || !!chat.published_version || chat.can_publish === false;
+      publish.disabled = posting || publish.hidden;
+      publish.textContent = publishFailed ? "重试入库" : chat.strategy_id ? "保存到策略库" : "保存到 Skill Hub";
+      if (chat.published_version) {
+        $("#chat-send").disabled = true;
+        $("#chat-composer").elements.message.disabled = true;
+      }
+    }
   }
   function errorText(msg) {
     const el = $("#chat-error");
     if (el) {
       el.textContent = msg;
       el.hidden = !msg;
+    }
+  }
+  async function readChat(id) {
+    if (!id) return null;
+    try {
+      return await api("maintenance/" + encodeURIComponent(id));
+    } catch (error) {
+      if (error.status === 404) return null;
+      throw error;
     }
   }
   async function load(id, ticket) {
@@ -885,13 +848,12 @@ const maintenance = (() => {
       })),
     ]);
     if (ticket !== paint) return;
-    const key = id || index.chats[0]?.id;
-    const chat = key
-      ? await api("maintenance/" + encodeURIComponent(key))
-      : null;
+    const key = index.chats.some(c => c.id === id) ? id : index.chats[0]?.id;
+    const chat = await readChat(key);
     if (ticket !== paint) return;
-    if (key && !id)
-      history.replaceState(null, "", "#maintenance/" + encodeURIComponent(key));
+    if (key && !chat) return render();
+    if (key !== id)
+      history.replaceState(null, "", key ? "#maintenance/" + encodeURIComponent(key) : "#maintenance");
     models = modelList.models || [];
     main.innerHTML = panelHtml(index, chat, modelList.error);
     const formEl = $("#chat-composer"),
@@ -985,12 +947,9 @@ const maintenance = (() => {
     const stamp = ++activePoll,
       ticket = paint;
     try {
-      const [index, chat] = await Promise.all([
-        api("maintenance"),
-        key
-          ? api("maintenance/" + encodeURIComponent(key))
-          : Promise.resolve(null),
-      ]);
+      const [index, chat] = await Promise.all([api("maintenance"), readChat(key)]);
+      if (ticket !== paint || stamp !== activePoll || posting) return;
+      if (key && !chat) return render();
       if (ticket !== paint || stamp !== activePoll || posting) return;
       if (!key && index.chats[0]) {
         if (!$("#chat-composer").elements.message.value.trim())
@@ -1005,43 +964,31 @@ const maintenance = (() => {
       if (ticket === paint && stamp === activePoll) errorText(error.message);
     }
   }
-  return { newChat, load, poll };
+  return { newChat, removeChat, load, poll };
 })();
 
 async function render() {
   const ticket = ++paint;
   let [page, id, other] = route();
   if (!page || page === "content") page = "overview";
-  nav(page === "compare" ? "runs" : page);
+  nav(page);
   const title =
-    navSections.flatMap((s) => s[1]).find((n) => n[0] === page)?.[1] ||
+    navItems.find(([id]) => id === page)?.[1] ||
     "量化研究工作台";
   document.title = title + " · VOID";
   let html;
   try {
     if (page === "maintenance") {
-      charts.clear();
       await maintenance.load(id, ticket);
       return;
     }
-    if (page === "overview") {
-      const item = data.runs[0] ? await getRun(data.runs[0].id) : null;
+    if ((page === "skills" && data.skill_package_version) || (page === "strategies" && data.strategy_creator)) {
+      const items = await api(page);
       if (ticket !== paint) return;
-      charts.clear();
-      html = overview(item);
-    } else if (page === "runs" && id) {
-      const r = await getRun(id);
-      if (ticket !== paint) return;
-      charts.clear();
-      html = runPage(r);
-    } else if (page === "compare") {
-      const [a, b] = await Promise.all([
-        id ? getRun(id) : null,
-        other ? getRun(other) : null,
-      ]);
-      if (ticket !== paint) return;
-      charts.clear();
-      html = comparePage(a, b);
+      data[page] = items;
+      html = library(page);
+    } else if (page === "overview") {
+      html = overview();
     } else if (page === "data" && !id) {
       const cat = await api(
         "catalog?" +
@@ -1053,32 +1000,27 @@ async function render() {
           }),
       );
       if (ticket !== paint) return;
-      charts.clear();
       html = dataPage(cat);
     } else if (page === "tasks" && id) {
       const t = await api("tasks/" + encodeURIComponent(id));
       if (ticket !== paint) return;
-      charts.clear();
-      html = taskPage(t);
+      html = other ? executionPage(t, other) : taskPage(t);
     } else {
-      charts.clear();
       if (page === "data") {
         const ds = rowId(data.datasets, id);
         if (!ds) throw Error("找不到数据集");
         html = datasetPage(ds);
-      } else if (page === "runs") html = runsPage();
-      else if (page === "tasks")
+      } else if (page === "tasks")
         html =
           head(
-            "研究任务",
+            "worker 列表",
             btn("新建研究任务", "new-task", "", "primary", "plus"),
-          ) + panel("任务记录", taskTable(data.tasks));
+          ) + panel("运行记录", executionTable(data.tasks));
       else if (["strategies", "skills", "workers"].includes(page))
         html = library(page);
       else html = head("页面不存在", btn("返回总览", "to-overview"));
     }
     main.innerHTML = html;
-    plotAll();
   } catch (e) {
     if (ticket === paint)
       main.innerHTML =
@@ -1097,7 +1039,7 @@ function select(name, options) {
   return `<select name="${name}" required>${options}</select>`;
 }
 function editor(name, value) {
-  return `<textarea class="editor" name="${name}" spellcheck="false" required>${h(value)}</textarea>`;
+  return `<textarea class="editor" name="${name}" spellcheck="false" required>\n${h(value)}</textarea>`;
 }
 function form(title, fields, submit, handler) {
   dialogBody.innerHTML = `<div class="panelhead"><h2 id="dialog-title">${h(title)}</h2><button class="close" type="button" data-act="close" aria-label="关闭">×</button></div><form id="action-form"><div class="formgrid">${fields}</div><p class="errorbox" role="alert" id="form-error" hidden></p><div class="formactions">${btn("取消", "close")}<button class="btn primary" type="submit">${h(submit)}</button></div></form>`;
@@ -1129,6 +1071,7 @@ function form(title, fields, submit, handler) {
       submitBtn.textContent = original;
     }
   };
+  return el;
 }
 function guide(title, msg, actions) {
   dialogBody.innerHTML = `<div class="panelhead"><h2 id="dialog-title">${h(title)}</h2>${btn("关闭", "close", "", "slim")}</div><p>${h(msg)}</p><div class="formactions">${actions}</div>`;
@@ -1187,87 +1130,42 @@ function importForm(relative = "") {
     return afterSave("已导入 " + d.name, "data", d.id);
   });
 }
-function runForm(dataset = "", strategy = "") {
-  const ds = data.datasets.filter((x) => x.kind === "bar");
-  if (!ds.length || !data.strategies.length) {
-    guide(
-      "创建回测",
-      "运行回测需要一份 K 线数据和一个策略。",
-      (!ds.length ? btn("导入数据", "import", "", "primary", "down") : "") +
-        (!data.strategies.length
-          ? btn("新建策略", "edit-strategy", "", "primary", "plus")
-          : ""),
+function parameterInput(name, type, value) {
+  if (type === "boolean") {
+    return select(
+      name,
+      optionList([{ id: "true" }, { id: "false" }], String(value)),
     );
-    return;
   }
-  const fields =
-    field("实验名称", input("name", "", "placeholder=可留空"), true) +
-    field(
-      "数据版本",
-      select(
-        "dataset_id",
-        optionList(ds, dataset, (d) => `${d.name} · ${d.id.slice(-7)}`),
-      ),
-    ) +
-    field(
-      "策略",
-      select("strategy_id", optionList(data.strategies, strategy)),
-    ) +
-    field(
-      "策略参数 JSON",
-      `<textarea name="params" rows="2" spellcheck="false">{}</textarea>`,
-      true,
-    ) +
-    field("起始日期（含）", input("start", "", "type=date")) +
-    field("截止日期（不含）", input("end", "", "type=date")) +
-    field(
-      "初始资金",
-      input("capital", 1000000, "type=number step=any min=0.01 required"),
-    ) +
-    field(
-      "每手单边手续费",
-      input("fee", 10, "type=number step=any min=0 required"),
-    ) +
-    field(
-      "单边滑点（跳）",
-      input("slippage", 1, "type=number step=any min=0 required"),
-    );
-  form("新建回测", fields, "运行回测", async (fd) => {
-    const body = Object.fromEntries(fd.entries());
-    try {
-      body.params = JSON.parse(body.params);
-    } catch {
-      throw Error("请输入有效的 JSON 策略参数。");
-    }
-    if (
-      body.params === null ||
-      Array.isArray(body.params) ||
-      typeof body.params !== "object"
-    )
-      throw Error("策略参数须为 JSON 对象。");
-    for (const k of ["start", "end", "name"]) if (!body[k]) delete body[k];
-    if (body.start && body.end && body.end <= body.start)
-      throw Error("截止日期须晚于起始日期。");
-    for (const k of ["capital", "fee", "slippage"]) body[k] = Number(body[k]);
-    const r = await api("runs", body);
-    return afterSave("已完成回测", "runs", r.id);
-  });
-}
-function workflowName(kind) {
-  return kind === "report" ? "研究报告" : "策略迭代";
-}
-function taskForm(baseline = "") {
-  const available = data.workers.filter(
-    (w) => data.runs.length || w.workflow === "report",
+  return input(
+    name,
+    value,
+    `type="number" step="${type === "integer" ? "1" : "any"}" required`,
   );
+}
+
+function parameterValue(type, value) {
+  if (type === "boolean") return value === "true";
+  const parsed = Number(value);
+  if (
+    !value.trim() ||
+    !Number.isFinite(parsed) ||
+    (type === "integer" && !Number.isSafeInteger(parsed))
+  )
+    throw Error("请输入有效的参数数值，整数须在浏览器可精确表示的范围内。");
+  return parsed;
+}
+
+function workflowFor(id) {
+  return rowId(data.workflows, id) || (id === "report" ? {id, name: "研究报告", handler: "report"} : null);
+}
+function workflowName(id) {
+  return workflowFor(id)?.name || id;
+}
+function taskForm() {
+  const available = data.workers.filter(w => workflowFor(w.workflow)?.handler === "report");
   if (!available.length) {
-    guide(
-      "新建研究任务",
-      "策略迭代需要基线回测。配置报告型 Worker 可以直接使用任务输入。",
-      (!data.runs.length
-        ? btn("创建基线回测", "new-run", "", "primary", "play")
-        : "") + btn("创建 Worker", "edit-worker", "", "", "plus"),
-    );
+    guide("新建研究任务", "请先配置可运行的 Worker。", btn("创建 Worker", "edit-worker", "", "primary", "plus"));
     return;
   }
   const fields =
@@ -1282,7 +1180,7 @@ function taskForm(baseline = "") {
         "worker_id",
         optionList(
           available,
-          (available.find((w) => w.workflow !== "report") || available[0]).id,
+          available[0].id,
           (w) => w.id + " · " + workflowName(w.workflow),
         ),
       ),
@@ -1291,12 +1189,10 @@ function taskForm(baseline = "") {
       "每次执行最多迭代",
       input("max_rounds", 2, "type=number min=1 max=20 required"),
     ) +
-    '<label class="field full"><span id="baseline-label"></span><select name="baseline_run_id"></select></label>' +
     '<details class="field full"><summary>任务输入 JSON（可选）</summary><textarea name="inputs" rows="3" aria-label="任务输入 JSON" placeholder="{}" spellcheck="false"></textarea></details>';
   form("新建研究任务", fields, "启动 Worker", async (fd) => {
     const body = Object.fromEntries(fd.entries());
     body.max_rounds = Number(body.max_rounds);
-    if (!body.baseline_run_id) delete body.baseline_run_id;
     try {
       body.inputs = JSON.parse(body.inputs.trim() || "{}");
     } catch {
@@ -1311,58 +1207,57 @@ function taskForm(baseline = "") {
     const task = await api("tasks", body);
     return afterSave("已提交研究任务", "tasks", task.id);
   });
-  const worker = $('[name="worker_id"]', dialogBody),
-    selection = $('[name="baseline_run_id"]', dialogBody);
-  const setWorkflow = () => {
-    const report = rowId(available, worker.value)?.workflow === "report";
-    const options = optionList(
-      data.runs,
-      baseline || (!report ? data.runs[0]?.id : ""),
-      (r) => `${r.name} · ${r.id.slice(-7)}`,
-    );
-    $("#baseline-label").textContent = report ? "关联基线（可选）" : "基线回测";
-    selection.required = !report;
-    selection.innerHTML =
-      (report ? '<option value="">不关联基线</option>' : "") + options;
-  };
-  worker.onchange = setWorkflow;
-  setWorkflow();
 }
-function compareForm(first = "") {
-  if (data.runs.length < 2) {
+function parameterRow(
+  p = { name: "", type: "integer", default: 0, description: "" },
+) {
+  const types = Object.entries(parameterTypes).map(([id, name]) => ({
+    id,
+    name,
+  }));
+  return `<div class="parameter-row">${field("参数名", input("paramName", p.name, 'required placeholder="lookback"'))}
+    ${field("类型", select("paramType", optionList(types, p.type)))}
+    ${field("默认值", parameterInput("paramDefault", p.type, p.default))}
+    ${field("参数说明", input("paramDescription", p.description))}
+    <button type="button" class="btn slim remove-param">移除参数</button></div>`;
+}
+
+function bindParameterEditor(el) {
+  const rows = $(".parameter-rows", el);
+  $(".add-param", el).onclick = () => {
+    rows.insertAdjacentHTML("beforeend", parameterRow());
+    $('[name="paramName"]', rows.lastElementChild).focus();
+  };
+  rows.addEventListener("click", (event) => {
+    if (event.target.closest(".remove-param"))
+      event.target.closest(".parameter-row").remove();
+  });
+  rows.addEventListener("change", (event) => {
+    if (event.target.name !== "paramType") return;
+    const control = $(
+      '[name="paramDefault"]',
+      event.target.closest(".parameter-row"),
+    );
+    const type = event.target.value;
+    const value = type === "boolean" ? false : Number(control.value) || 0;
+    control.outerHTML = parameterInput("paramDefault", type, value);
+  });
+}
+
+function libraryEditor(type, id) {
+  if (type === "strategy" && !data.strategy_definition_version) {
     guide(
-      "比较实验",
-      "至少需要两次回测才能比较。",
-      btn("新建回测", "new-run", "", "primary", "play"),
+      "策略",
+      "当前服务使用旧版策略接口。请在本轮对话结束后重启工作台服务，再编辑策略。",
+      "",
     );
     return;
   }
-  const a = first || data.runs.find((r) => !r.task_id)?.id || data.runs[0].id;
-  const other =
-    data.runs.find((r) => r.id !== a && r.task_id) ||
-    data.runs.find((r) => r.id !== a);
-  const label = (r) =>
-    `${r.task_id ? "Worker" : "手动"} · ${r.name} · ${r.id.slice(-7)}`;
-  const fields =
-    field("实验 A", select("a", optionList(data.runs, a, label)), true) +
-    field("实验 B", select("b", optionList(data.runs, other.id, label)), true);
-  form("比较实验", fields, "查看对比", async (fd) => {
-    if (fd.get("a") === fd.get("b")) throw Error("请选择两个不同的实验。");
-    return () => {
-      location.hash =
-        "compare/" +
-        encodeURIComponent(fd.get("a")) +
-        "/" +
-        encodeURIComponent(fd.get("b"));
-    };
-  });
-}
-function libraryEditor(type, id) {
-  const page = { strategy: "strategies", skill: "skills", worker: "workers" }[
+  const page = { strategy: "strategies", skill: "skills", worker: "workers", workflow: "workflows" }[
     type
   ];
   const item = rowId(data[page], id);
-  const title = { strategy: "策略", skill: "Skill", worker: "Worker" }[type];
+  const title = { strategy: "策略", skill: "Skill", worker: "Worker", workflow: "工作流" }[type];
   let fields = field(
     title + " ID",
     input(
@@ -1372,16 +1267,26 @@ function libraryEditor(type, id) {
     ),
     true,
   );
-  if (type === "strategy")
+  if (type === "strategy") {
+    if (item?.definition_error) fields += `<p class="errorbox">${h(item.definition_error)}</p>`;
     fields += field(
-      "策略代码",
+      "形式化描述",
+      `<textarea name="description" rows="4" required placeholder="定义变量、信号条件及各条件对应的目标仓位。">${h(item?.description ?? (item ? "" : "每根 K 线收盘时，目标仓位等于当前仓位。"))}</textarea>`,
+      true,
+    );
+    fields += `<fieldset class="strategy-fields"><legend>参数定义</legend><div class="parameter-rows">${(item?.parameters || []).map(parameterRow).join("")}</div>
+      <button type="button" class="btn slim add-param">添加参数</button></fieldset>`;
+    fields += field(
+      "底层代码实现",
       editor(
         "code",
         item?.code ||
           "def target(bars, position, params):\n    return position\n",
       ),
       true,
+      "target(bars, position, params) 返回整数目标仓位。通过 params 读取上方定义的参数。",
     );
+  }
   if (type === "skill")
     fields += field(
       "SKILL.md",
@@ -1391,40 +1296,73 @@ function libraryEditor(type, id) {
       ),
       true,
     );
+  if (type === "workflow") {
+    fields += field("名称", input("name", item?.name || "", 'required maxlength="100"'), true);
+    fields += field("工作流说明", `<textarea name="instructions" rows="5" maxlength="16000" required placeholder="描述执行步骤、判断条件和交付要求。">${h(item?.instructions || "")}</textarea>`, true);
+  }
   if (type === "worker") {
-    if (!data.skills.length) {
+    const availableSkills = data.skills.filter((skill) => !skill.package_error);
+    if (!availableSkills.length) {
       guide(
         "创建 Worker",
         "请先在 Skill Hub 中创建技能。",
-        btn("新建 Skill", "edit-skill", "", "primary", "plus"),
+        btn("通过 skill-creator 创建", "create-skill", "", "primary", "plus"),
       );
+      return;
+    }
+    const choices = data.workflows.filter(w => w.handler === "report");
+    if (!choices.length) {
+      guide("创建 Worker", "请先创建工作流。", btn("新建工作流", "edit-workflow", "", "primary", "plus"));
       return;
     }
     fields += field(
       "工作流",
       select(
         "workflow",
-        optionList(
-          [
-            { id: "strategy_research", name: "策略迭代（修改代码并回测）" },
-            { id: "report", name: "研究报告（输出 Markdown）" },
-          ],
-          item?.workflow || "strategy_research",
-        ),
+        optionList(choices, item?.workflow),
       ),
       true,
     );
-    fields += `<fieldset class="field full"><legend>绑定 Skill</legend><div class="checks">${data.skills.map((s) => `<label><input type="checkbox" name="skills" value="${h(s.id)}" ${item?.skills?.includes(s.id) ? "checked" : ""}>${h(s.id)}</label>`).join("")}</div></fieldset>`;
+    if (data.executors) fields += field("执行器", select(
+      "executor", optionList(data.executors, item?.executor || "codex"),
+    ));
+    fields += `<fieldset class="field full"><legend>绑定 Skill（可多选）</legend><div class="checks">${availableSkills.map((s) => `<label><input type="checkbox" name="skills" value="${h(s.id)}" ${item?.skills?.includes(s.id) ? "checked" : ""}>${h(s.id)}</label>`).join("")}</div></fieldset>`;
   }
-  form((item ? "编辑 " : "新建 ") + title, fields, "保存", async (fd) => {
-    const body = Object.fromEntries(fd.entries());
-    if (type === "worker") {
-      body.skills = fd.getAll("skills");
-      if (!body.skills.length) throw Error("请至少选择一项 Skill。");
-    }
-    await api(page, body);
-    return afterSave(title + " 已保存", page);
-  });
+  const el = form(
+    (item ? "编辑 " : "新建 ") + title,
+    fields,
+    "保存",
+    async (fd) => {
+      let body = Object.fromEntries(fd.entries());
+      if (type === "workflow") body.handler = "report";
+      if (type === "strategy") {
+        const types = fd.getAll("paramType");
+        const defaults = fd.getAll("paramDefault");
+        const descriptions = fd.getAll("paramDescription");
+        const parameters = fd.getAll("paramName").map((name, i) => ({
+          name: name.trim(),
+          type: types[i],
+          default: parameterValue(types[i], defaults[i]),
+          description: descriptions[i].trim(),
+        }));
+        body = {
+          id: body.id,
+          description: body.description,
+          parameters,
+          code: body.code,
+        };
+      }
+      if (type === "worker") {
+        const selected = fd.getAll("skills");
+        const previous = item?.skills || [];
+        body.skills = [...previous.filter(s => selected.includes(s)), ...selected.filter(s => !previous.includes(s))];
+        if (!body.skills.length) throw Error("请至少选择一项 Skill。");
+      }
+      await api(page, body);
+      return afterSave(title + " 已保存", type === "workflow" ? "workers" : page);
+    },
+  );
+  if (type === "strategy") bindParameterEditor(el);
 }
 async function showRows(id) {
   const rows = await api(
@@ -1439,7 +1377,7 @@ async function showRows(id) {
   dialog.setAttribute("aria-labelledby", "dialog-title");
   if (!dialog.open) dialog.showModal();
 }
-async function act(action, id) {
+async function act(action, id, title) {
   if (inFlight) return;
   if (action.startsWith("to-")) {
     if (dialog.open) dialog.close();
@@ -1451,8 +1389,26 @@ async function act(action, id) {
     return;
   }
   switch (action) {
+    case "create-skill":
+      createSkill();
+      break;
+    case "create-strategy":
+      createStrategy();
+      break;
+    case "publish-draft":
+      inFlight = true;
+      try {
+        const saved = await api("maintenance/" + encodeURIComponent(id) + "/publish", {});
+        await afterSave(saved.strategy_id ? "策略已保存" : "技能包已保存", saved.strategy_id ? "strategies" : "skills")();
+      } finally {
+        inFlight = false;
+      }
+      break;
     case "new-chat":
       maintenance.newChat();
+      break;
+    case "remove-chat":
+      maintenance.removeChat(id, title);
       break;
     case "close":
       dialog.close();
@@ -1467,27 +1423,12 @@ async function act(action, id) {
     case "import-path":
       importForm(id);
       break;
-    case "new-run":
-      runForm(id);
-      break;
-    case "strategy-run":
-      runForm("", id);
-      break;
     case "new-task":
-      taskForm(id);
-      break;
-    case "compare":
-      compareForm(id);
+      taskForm();
       break;
     case "rows":
       await showRows(id);
       break;
-    case "pair": {
-      const [a, b] = JSON.parse(id);
-      location.hash =
-        "compare/" + encodeURIComponent(a) + "/" + encodeURIComponent(b);
-      break;
-    }
     case "catalog-prev":
     case "catalog-next":
       catalogOffset = Math.max(
@@ -1496,21 +1437,10 @@ async function act(action, id) {
       );
       await render();
       break;
-    case "prev-fills":
-    case "next-fills":
-      fillOffset = Math.max(
-        0,
-        Math.min(
-          Math.floor((lastRun.fills.length - 1) / 40) * 40,
-          fillOffset + (action === "next-fills" ? 40 : -40),
-        ),
-      );
-      await render();
-      break;
     case "cancel":
       form(
         "取消研究任务",
-        `<p class="subtle">取消后，已完成的回测仍可查看。</p>`,
+        `<p class="subtle">取消后，已保存的交付物仍可查看。</p>`,
         "取消任务",
         async () => {
           await api("tasks/" + encodeURIComponent(id) + "/cancel", {});
@@ -1540,7 +1470,7 @@ async function act(action, id) {
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-act]");
   if (b)
-    act(b.dataset.act, b.dataset.id).catch((ex) => toast(ex.message, true));
+    act(b.dataset.act, b.dataset.id, b.dataset.title).catch((ex) => toast(ex.message, true));
 });
 document.addEventListener("submit", (e) => {
   if (e.target.id === "catalog-filter") {
@@ -1565,11 +1495,6 @@ window.addEventListener("hashchange", () => {
   window.scrollTo(0, 0);
   if (online) render();
 });
-let resizeTimer;
-window.addEventListener("resize", () => {
-  clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(plotAll, 120);
-});
 async function bootstrap() {
   try {
     await state();
@@ -1586,16 +1511,24 @@ setInterval(maintenance.poll, 2400);
 setInterval(async () => {
   if (document.hidden || dialog.open || refreshing || inFlight) return;
   const page = route()[0] || "overview";
-  if (online && !["overview", "tasks"].includes(page)) return;
+  const refreshLibrary = online && ((page === "skills" && data.skill_package_version) || (page === "strategies" && data.strategy_creator));
+  if (online && !refreshLibrary && !["overview", "tasks"].includes(page)) return;
   refreshing = true;
   try {
-    const prior = data.tasks.map((t) => [t.id, t.status, t.rounds]).join(),
-      existing = data.runs.length,
+    if (refreshLibrary) {
+      const ticket = paint;
+      const items = await api(page);
+      if (ticket === paint && !dialog.open && JSON.stringify(items) !== JSON.stringify(data[page])) {
+        data[page] = items;
+        main.innerHTML = library(page);
+      }
+      return;
+    }
+    const prior = data.tasks.map((t) => [t.id, t.status, t.updated_at, t.executions?.length]).join(),
       wasOnline = online;
     await state();
     const changed =
-      prior !== data.tasks.map((t) => [t.id, t.status, t.rounds]).join() ||
-      existing !== data.runs.length;
+      prior !== data.tasks.map((t) => [t.id, t.status, t.updated_at, t.executions?.length]).join();
     if (
       !wasOnline ||
       changed ||

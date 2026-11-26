@@ -8,12 +8,12 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 import duckdb
 
-from backtest import engine, exchange
 from database import catalog as data
 from skillhub import registry
 from strategy import library
 from workbench import maintenance, store
-from worker import manager
+from worker import manager, workflows
+from worker.executors import EXECUTORS
 
 ASSETS = Path(__file__).parent / "static"
 
@@ -24,16 +24,28 @@ def overview():
         {k: v for k, v in d.items() if k != "rolls"} for d in store.items("datasets")
     ]
     tasks = [
-        {k: v for k, v in t.items() if k not in ("skills", "profile")}
+        {
+            k: v
+            for k, v in t.items()
+            if k not in ("skills", "profile", "workflow_definition")
+        }
         for t in store.items("tasks")
     ]
+    for task in tasks:
+        task["executions"] = manager.execution_history(task)
     return dict(
         datasets=datasets,
-        runs=store.items("runs"),
         tasks=tasks,
         skills=registry.skills(),
+        strategy_creator=maintenance.STRATEGY_CREATOR,
+        skill_package_version=2,
         workers=registry.workers(),
+        workflows=workflows.definitions(),
+        executors=[
+            {"id": key, "name": executor.name} for key, executor in EXECUTORS.items()
+        ],
         strategies=library.strategies(),
+        strategy_definition_version=1,
         source_root=str(store.source_root()),
         catalog={"files": cat["total"], "periods": cat["periods"]},
     )
@@ -85,37 +97,53 @@ class Handler(BaseHTTPRequestHandler):
             if len(fields) == 4 and fields[:2] == ["api", "maintenance"]:
                 if fields[3] == "turn":
                     return self.reply(maintenance.send(fields[2], **body), 202)
+                if fields[3] == "answer":
+                    return self.reply(
+                        maintenance.answer(
+                            fields[2], body.get("request_id"), body.get("answers")
+                        )
+                    )
                 if fields[3] == "cancel":
                     return self.reply(maintenance.stop(fields[2]))
+                if fields[3] == "remove":
+                    return self.reply(maintenance.remove(fields[2]))
+                if fields[3] == "publish":
+                    return self.reply(maintenance.publish(fields[2]))
             if path == "/api/import":
                 return self.reply(data.load_dataset(**body), 201)
-            if path == "/api/runs":
-                allowed = (
-                    "dataset_id",
-                    "strategy_id",
-                    "name",
-                    "params",
-                    "capital",
-                    "fee",
-                    "slippage",
-                    "start",
-                    "end",
-                )
-                return self.reply(
-                    engine.run(**{k: v for k, v in body.items() if k in allowed}), 201
-                )
             if path == "/api/tasks":
                 return self.reply(manager.submit(**body), 202)
             if path == "/api/skills":
                 return self.reply(registry.put_skill(body["id"], body["content"]))
+            if path == "/api/skills/create":
+                return self.reply(
+                    maintenance.start_skill(
+                        body.get("id"), body.get("brief"), body.get("creator", "skill-creator")
+                    ),
+                    202,
+                )
+            if path == "/api/strategies/create":
+                return self.reply(maintenance.start_strategy(
+                    body.get("id"), body.get("brief", ""), body.get("source"),
+                ), 202)
             if path == "/api/strategies":
-                return self.reply(library.put(body["id"], body["code"]))
+                metadata = {
+                    k: body[k] for k in ("description", "parameters") if k in body
+                }
+                return self.reply(library.put(body["id"], body["code"], **metadata))
             if path == "/api/workers":
                 return self.reply(
                     registry.put_worker(
                         body["id"],
                         body["skills"],
-                        body.get("workflow", "strategy_research"),
+                        body.get("workflow"),
+                        body.get("executor", "codex"),
+                    )
+                )
+            if path == "/api/workflows":
+                return self.reply(
+                    workflows.put_definition(
+                        body["id"], body["name"], body["handler"], body["instructions"]
                     )
                 )
             if len(fields) == 4 and fields[:2] == ["api", "tasks"]:
@@ -136,6 +164,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(maintenance.detail(path.split("/")[-1]))
         elif path == "/api/state":
             return self.reply(overview())
+        elif path == "/api/skills":
+            return self.reply(registry.skills())
+        elif path == "/api/strategies":
+            return self.reply(library.strategies())
+        elif path.startswith("/api/skills/"):
+            fields = path.strip("/").split("/")
+            if len(fields) == 4 and fields[3] == "file":
+                file = registry.resource(fields[2], args.get("path"))
+                return self.send_body(
+                    200, file.read_bytes(), "application/octet-stream"
+                )
         elif path == "/api/health":
             return self.reply({"service": "void", "status": "ok", "schema_version": 1})
         elif path == "/api/catalog":
@@ -147,10 +186,6 @@ class Handler(BaseHTTPRequestHandler):
                     limit=min(2000, max(0, int(args.get("limit", 250)))),
                 )
             )
-        elif path.startswith("/api/runs/") and path.endswith("/export"):
-            return self.reply(exchange.export_run(path.split("/")[-2]))
-        elif path.startswith("/api/runs/"):
-            return self.reply(engine.detail(path.split("/")[-1]))
         elif path.startswith("/api/tasks/"):
             return self.reply(manager.task_detail(path.split("/")[-1]))
         elif path.startswith("/api/datasets/"):

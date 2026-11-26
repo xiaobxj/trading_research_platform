@@ -163,16 +163,6 @@ select:focus-visible {
   background: #eef0e8;
   z-index: 8;
 }
-.navgroup {
-  font-size: 11px;
-  font-weight: 650;
-  color: #6c776d;
-  margin: 0 12px 11px;
-  letter-spacing: 0.12em;
-}
-.navgroup:not(:first-child) {
-  margin-top: 27px;
-}
 .navitem {
   display: flex;
   align-items: center;
@@ -359,8 +349,7 @@ main:focus {
   gap: 16px;
   margin-bottom: 18px;
 }
-.panel,
-.chart-card {
+.panel {
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -395,69 +384,6 @@ h3 {
 }
 .grid > .panel {
   margin: 0;
-}
-.chart-card {
-  background: #183a30;
-  color: #f6faeb;
-  border-color: #183a30;
-  padding: 18px 20px 13px;
-  display: flex;
-  flex-direction: column;
-}
-.chart-card .subtle {
-  color: #c2d4c6;
-}
-.chart-card .panelhead {
-  margin-bottom: 8px;
-}
-.chart-card h2 {
-  font-size: 17px;
-}
-.chart-card .tag {
-  background: #335248;
-  border-color: #567064;
-  color: #e7eedb;
-}
-.plot {
-  height: 203px;
-  min-height: 155px;
-  position: relative;
-}
-.plot svg {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-.plot .tip {
-  position: absolute;
-  background: #fffef2;
-  color: #1b392c;
-  border: 1px solid #d6dec9;
-  padding: 6px 8px;
-  border-radius: 4px;
-  font: 11px monospace;
-  pointer-events: none;
-  white-space: nowrap;
-  box-shadow: 0 3px 10px #0002;
-}
-.chart-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 20px;
-  font-size: 11px;
-  color: #d9e6d6;
-  margin-top: 8px;
-}
-.legend {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.legend i {
-  width: 18px;
-  height: 3px;
-  border-radius: 4px;
 }
 .entry {
   display: flex;
@@ -611,9 +537,6 @@ td:first-child {
   color: var(--sub);
   font-size: 13px;
 }
-.chart-card .empty {
-  color: #d1e2d3;
-}
 .errorbox {
   color: #8b3c2b;
   background: #f9eae1;
@@ -708,6 +631,74 @@ select.select {
 }
 .listcard .actions {
   margin-top: 14px;
+}
+.strategy-list {
+  grid-template-columns: minmax(0, 1fr);
+}
+.strategy-list h2 {
+  overflow-wrap: anywhere;
+}
+.strategy-rule {
+  margin: 14px 0;
+  padding: 4px 0 4px 14px;
+  border-inline-start: 3px solid #73927d;
+}
+.strategy-rule strong {
+  font-size: 12px;
+  color: var(--green);
+}
+.strategy-description {
+  margin: 4px 0 0;
+  max-width: 80ch;
+  font-size: 15px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.85;
+}
+.strategy-extra {
+  margin-top: 10px;
+}
+.skill-files {
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+.skill-files summary {
+  cursor: pointer;
+}
+.skill-files ul {
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}
+#run-description {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+#run-description .strategy-rule {
+  margin: 0;
+}
+.strategy-fields {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.strategy-fields legend {
+  font-size: 12px;
+  font-weight: 600;
+}
+.parameter-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 8px 12px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.remove-param {
+  justify-self: start;
 }
 .code {
   padding: 12px 14px;
@@ -811,11 +802,6 @@ dialog::backdrop {
 .toast.fail {
   background: #854630;
 }
-@media (min-width: 1600px) {
-  .plot {
-    height: 273px;
-  }
-}
 @media (max-width: 1080px) {
   :root {
     --side: 158px;
@@ -862,9 +848,6 @@ dialog::backdrop {
   .grid {
     grid-template-columns: 1fr;
   }
-  .plot {
-    height: 220px;
-  }
   .pagehead h1 {
     font-size: 34px;
   }
@@ -888,8 +871,7 @@ dialog::backdrop {
   .pagehead .actions {
     width: 100%;
   }
-  .panel,
-  .chart-card {
+  .panel {
     padding: 15px;
   }
   .formgrid {
@@ -905,9 +887,6 @@ dialog::backdrop {
   .logs li {
     grid-template-columns: 1fr;
     gap: 5px;
-  }
-  .plot {
-    height: 185px;
   }
   .toast {
     right: 10px;
@@ -943,6 +922,12 @@ dialog::backdrop {
   padding: 11px 10px;
   border-radius: 5px;
   border: 1px solid transparent;
+}
+.chat-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
 }
 .chat-link strong,
 .chat-link small {
@@ -1037,8 +1022,89 @@ dialog::backdrop {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.assistant .msg-body {
+  white-space: normal;
+  overflow-x: auto;
+}
+.assistant .msg-body > :first-child {
+  margin-top: 0;
+}
+.assistant .msg-body > :last-child {
+  margin-bottom: 0;
+}
+.assistant .msg-body :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1em 0 .4em;
+  line-height: 1.35;
+}
+.assistant .msg-body h1 {
+  font-size: 1.45em;
+}
+.assistant .msg-body :is(p, ul, ol, pre, table, blockquote) {
+  margin: .6em 0;
+}
+.assistant .msg-body :is(ul, ol) {
+  padding-inline-start: 1.7em;
+}
+.assistant .msg-body blockquote {
+  padding-left: .85em;
+  border-left: 3px solid var(--line);
+  color: var(--sub);
+}
+.assistant .msg-body pre,
+.assistant .msg-body :not(pre) > code {
+  border-radius: 4px;
+  background: #e4e9df;
+}
+.assistant .msg-body pre {
+  padding: .7em .9em;
+  overflow-x: auto;
+  white-space: pre;
+}
+.assistant .msg-body :not(pre) > code {
+  padding: .1em .3em;
+}
+.assistant .msg-body table {
+  border-collapse: collapse;
+}
+.assistant .msg-body a {
+  color: #295c43;
+  text-decoration: underline;
+}
 #chat-composer {
   padding-top: 13px;
+}
+.chat-question {
+  display: grid;
+  gap: 10px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.chat-question fieldset {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.chat-question legend {
+  font-weight: 650;
+  padding: 0 0 6px;
+}
+.chat-question label {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 0;
+}
+.chat-question input[type="radio"] {
+  width: auto;
+  min-height: 0;
+}
+.chat-question small {
+  display: block;
+  color: var(--sub);
+}
+.chat-question button {
+  justify-self: start;
 }
 .chat-controls {
   display: grid;
@@ -1061,7 +1127,8 @@ dialog::backdrop {
 .chat-actions .actions {
   flex-shrink: 0;
 }
-#chat-cancel[hidden] {
+#chat-cancel[hidden],
+[data-act="publish-skill"][hidden] {
   display: none;
 }
 @media (max-width: 1000px) {

@@ -2,7 +2,6 @@
 
 import json
 
-from backtest import engine
 from workbench import store
 
 
@@ -18,73 +17,8 @@ def shape(fields):
 SUMMARY = shape({"conclusion": {"type": "string"}})
 
 
-class StrategyResearch:
-    schema = shape(
-        {
-            "rationale": {"type": "string"},
-            "code": {"type": "string"},
-            "finish": {"type": "boolean"},
-        }
-    )
-    label = "生成候选策略"
-
-    def __init__(self, task, folder):
-        self.task = task
-        self.folder = folder
-        self.base = engine.detail(task["baseline_run_id"])
-        previous = [r for r in store.items("runs") if r["task_id"] == task["id"]]
-        self.last = engine.detail(previous[0]["id"]) if previous else self.base
-
-    def instructions(self):
-        return (
-            "平台会应用你返回的完整 Python 代码并实际回测，返回结果供下一轮决策。不要调用工具。"
-            "只定义 target(bars, position, params)，输出整数目标手数。bars 包含至当前收盘的历史列表，"
-            "每行有 open/high/low/close/volume/symbol/time。支持简单 Python 数值表达式、列表切片、"
-            "max/min/sum/len/int/float/abs/range 和生成式，禁止 import 和其他库。策略应有界回看。"
-            "每轮修改策略代码。rationale 用中文简述改动，finish 表示本次回测后建议结束。\n"
-            f"数据：{self.base['dataset_name']}；原基线指标：{json.dumps(self.base['metrics'])}；"
-            f"参数：{json.dumps(self.base['params'])}\n当前代码：\n{self.last['code']}\n当前指标：{json.dumps(self.last['metrics'])}"
-        )
-
-    def apply(self, n, proposal):
-        code = proposal["code"]
-        store.atomic(self.folder / f"strategy-{n:03d}.py", code.encode())
-        if code.strip() == self.last["code"].strip():
-            raise ValueError("候选代码与上一轮完全相同")
-        fields = (
-            "dataset_id",
-            "strategy_id",
-            "params",
-            "capital",
-            "fee",
-            "slippage",
-            "start",
-            "end",
-        )
-        run = engine.run(
-            **{k: self.base[k] for k in fields},
-            code=code,
-            task_id=self.task["id"],
-            name=f"研究 {self.task['id'][-4:]} · 第 {n} 轮",
-        )
-        self.last = {**run, "code": code}
-        store.event(
-            self.task["id"],
-            f"回测 {run['id']} · 收益 {run['metrics']['return_pct']}% · 回撤 {run['metrics']['max_drawdown_pct']}%",
-        )
-        return {
-            "run_id": run["id"],
-            "metrics": run["metrics"],
-            "rationale": proposal["rationale"],
-        }
-
-    def summary(self, outcomes):
-        return "请用中文简短对照基线和实测结果，说明局限与样本内性质。" + json.dumps(
-            {"baseline": self.base["metrics"], "rounds": outcomes}, ensure_ascii=False
-        )
-
-
 class Report:
+    name = "研究报告"
     schema = shape(
         {
             "rationale": {"type": "string"},
@@ -100,8 +34,6 @@ class Report:
 
     def instructions(self):
         context = {}
-        if self.task.get("baseline_run_id"):
-            context["baseline"] = store.get("runs", self.task["baseline_run_id"])
         if self.task.get("dataset_id"):
             ds = store.get("datasets", self.task["dataset_id"])
             context["dataset"] = {k: v for k, v in ds.items() if k != "rolls"}
@@ -123,4 +55,60 @@ class Report:
         return "用中文概述本次交付物、证据和仍待确认的内容。"
 
 
-WORKFLOWS = {"strategy_research": StrategyResearch, "report": Report}
+WORKFLOWS = {"report": Report}
+DEFINITIONS = store.ROOT / "worker" / "definitions"
+
+
+def define(key, name, handler, instructions):
+    store.slug(key)
+    if not isinstance(handler, str) or handler not in WORKFLOWS:
+        raise ValueError("请选择已注册的工作流协议")
+    if not isinstance(name, str) or not 0 < len(name.strip()) <= 100:
+        raise ValueError("工作流名称须为 1–100 字")
+    if not isinstance(instructions, str) or len(instructions) > 16000:
+        raise ValueError("工作流说明最多 16000 字")
+    return dict(
+        id=key,
+        name=name.strip(),
+        handler=handler,
+        instructions=instructions.strip(),
+    )
+
+
+def get_definition(key, *, legacy=False):
+    store.slug(key)
+    if legacy and key == "report":
+        return define(key, WORKFLOWS[key].name, key, "")
+    path = DEFINITIONS / f"{key}.json"
+    if not path.is_file():
+        raise ValueError(f"工作流不存在：{key}")
+    spec = json.loads(path.read_text())
+    return define(key, spec["name"], spec["handler"], spec["instructions"])
+
+
+def definitions():
+    result = []
+    for path in sorted(DEFINITIONS.glob("*.json")):
+        spec = json.loads(path.read_text())
+        # Keep retired definitions visible so their owners can edit and reuse them.
+        result.append(
+            dict(
+                id=path.stem,
+                name=spec["name"],
+                handler=spec["handler"],
+                instructions=spec["instructions"],
+                available=spec["handler"] in WORKFLOWS,
+            )
+        )
+    return result
+
+
+def put_definition(key, name, handler, instructions):
+    spec = define(key, name, handler, instructions)
+    if key in WORKFLOWS:
+        raise ValueError("该 ID 为执行协议保留")
+    store.atomic(
+        DEFINITIONS / f"{key}.json",
+        (json.dumps(spec, ensure_ascii=False, indent=2) + "\n").encode(),
+    )
+    return spec

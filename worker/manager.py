@@ -1,10 +1,12 @@
 import json
+import shutil
 import threading
 import subprocess
-from worker.workflows import WORKFLOWS, SUMMARY
+from worker.workflows import WORKFLOWS, SUMMARY, get_definition
 from skillhub import registry
 from workbench import store
-from .codex import Session, Cancelled
+from .codex import Cancelled
+from .executors import executor_for
 
 LOCK = threading.RLock()
 ACTIVE = {}
@@ -12,15 +14,49 @@ ACTIVE = {}
 
 def update(key, **fields):
     with LOCK:
-        return store.save(
-            "tasks", {**store.get("tasks", key), **fields, "updated_at": store.now()}
+        task = store.get("tasks", key)
+        task.update(fields, updated_at=store.now())
+        if task.get("executions"):
+            execution = task["executions"][-1]
+            execution.update(
+                status=task["status"],
+                rounds=task["rounds"] - execution["round_offset"],
+                result=task["result"],
+            )
+            if task["status"] not in ("queued", "running", "cancelling"):
+                execution["finished_at"] = task["updated_at"]
+        return store.save("tasks", task)
+
+
+def execution_history(task):
+    if "executions" in task:
+        return task["executions"]
+    return [
+        dict(
+            id=task["id"],
+            kind="legacy",
+            instruction=task["goal"],
+            created_at=task["created_at"],
+            finished_at=task.get("updated_at")
+            if task["status"] not in ("queued", "running", "cancelling")
+            else None,
+            status=task["status"],
+            rounds=task["rounds"],
+            result=task.get("result", ""),
         )
+    ]
+
+
+def task_handler(task):
+    definition = task.get("workflow_definition") or {}
+    return definition.get("handler", task.get("workflow"))
 
 
 def task_detail(key):
     task = store.get("tasks", key)
+    task["executions"] = execution_history(task)
     task["events"] = store.events(key)
-    task["runs"] = [r for r in reversed(store.items("runs")) if r["task_id"] == key]
+    task["can_resume"] = task_handler(task) in WORKFLOWS
     folder = store.HOME / "tasks" / task["id"]
     task["artifacts"] = [
         {"round": int(p.stem.split("-")[-1]), "content": p.read_text()}
@@ -36,7 +72,7 @@ def interrupt_stale():
             store.event(t["id"], "服务重启，已保留完成的轮次")
 
 
-def submit(goal, worker_id, baseline_run_id=None, max_rounds=2, inputs=None):
+def submit(goal, worker_id, *, max_rounds=2, inputs=None):
     if not isinstance(goal, str) or not goal.strip() or len(goal) > 16000:
         raise ValueError("请填写研究目标（最多 16000 字）")
     rounds = int(max_rounds)
@@ -45,55 +81,86 @@ def submit(goal, worker_id, baseline_run_id=None, max_rounds=2, inputs=None):
     profile = next((w for w in registry.workers() if w["id"] == worker_id), None)
     if not profile:
         raise ValueError("Worker 不存在")
-    workflow = profile.get("workflow", "strategy_research")
-    if workflow not in WORKFLOWS or (
-        workflow == "strategy_research" and not baseline_run_id
-    ):
-        raise ValueError("策略研究需要基线回测，报告任务可直接提供输入")
+    executor_for(profile.get("executor", "codex"))
+    workflow = profile.get("workflow")
+    definition = get_definition(workflow, legacy=True)
     inputs = {} if inputs is None else inputs
     if (
         not isinstance(inputs, dict)
         or len(json.dumps(inputs, ensure_ascii=False, allow_nan=False)) > 32000
     ):
         raise ValueError("inputs 需要 JSON 对象且不超过 32000 字")
-    baseline = store.get("runs", baseline_run_id) if baseline_run_id else {}
-    dataset_id = baseline.get("dataset_id") or inputs.get("dataset_id")
+    dataset_id = inputs.get("dataset_id")
     if dataset_id:
         store.get("datasets", dataset_id)
-    skills = {s["id"]: s for s in registry.skills()}
+    key = store.uid("task")
+    folder = store.HOME / "tasks" / key
     task = dict(
         schema_version=1,
-        id=store.uid("task"),
+        id=key,
         goal=goal.strip(),
         worker_id=worker_id,
         profile=profile,
-        skills=[skills[k] for k in profile["skills"]],
         workflow=workflow,
+        workflow_definition=definition,
         inputs=inputs,
-        baseline_run_id=baseline_run_id,
         dataset_id=dataset_id,
         max_rounds=rounds,
         status="queued",
+        executions=[],
         rounds=0,
         created_at=store.now(),
         thread_id=None,
         result="",
     )
-    store.save("tasks", task)
-    return launch(task["id"], goal)
+    folder.mkdir(parents=True)
+    try:
+        task["skills"] = registry.snapshot(profile["skills"], folder / "skills")
+    except Exception:
+        shutil.rmtree(folder)
+        raise
+    return launch(task, goal)
 
 
-def launch(key, message):
+def launch(task, message):
+    key = task["id"]
     with LOCK:
         if key in ACTIVE:
             raise ValueError("任务正在运行")
-        t = update(key, status="queued", result="")
+        history = execution_history(task)
+        first = not history
+        now = store.now()
+        history.append(
+            dict(
+                id=store.uid("execution"),
+                kind="submit" if first else "continue",
+                instruction=message,
+                created_at=now,
+                finished_at=None,
+                round_offset=task["rounds"],
+                rounds=0,
+                status="queued",
+                result="",
+            )
+        )
+        task.update(executions=history, updated_at=now, status="queued", result="")
+        try:
+            t = store.save("tasks", task)
+        except Exception:
+            if first:
+                shutil.rmtree(store.HOME / "tasks" / key)
+            raise
         cancel = threading.Event()
         ACTIVE[key] = cancel
-        store.event(key, message)
-        threading.Thread(
-            target=execute, args=(key, message, cancel), daemon=True
-        ).start()
+        try:
+            store.event(key, message)
+            threading.Thread(
+                target=execute, args=(key, message, cancel), daemon=True
+            ).start()
+        except Exception as exc:
+            ACTIVE.pop(key, None)
+            update(key, status="failed", result=str(exc))
+            raise
         return t
 
 
@@ -101,9 +168,12 @@ def resume(key, message):
     if not isinstance(message, str) or not message.strip() or len(message) > 16000:
         raise ValueError("请填写后续指令")
     with LOCK:
-        if store.get("tasks", key)["status"] in ("queued", "running", "cancelling"):
+        task = store.get("tasks", key)
+        if task["status"] in ("queued", "running", "cancelling"):
             raise ValueError("请等待当前任务结束")
-        return launch(key, message)
+        if task_handler(task) not in WORKFLOWS:
+            raise ValueError("该历史任务使用的工作流协议已移除")
+        return launch(task, message)
 
 
 def cancel(key):
@@ -118,25 +188,39 @@ def execute(key, message, stop):
     session = None
     status, result = "failed", ""
     try:
-        t = update(key, status="running")
+        with LOCK:
+            if stop.is_set():
+                raise Cancelled()
+            t = update(key, status="running")
         folder = store.HOME / "tasks" / key
         folder.mkdir(parents=True, exist_ok=True)
-        workflow = WORKFLOWS[t.get("workflow", "strategy_research")](t, folder)
-        session = Session(folder, stop, lambda m: store.event(key, m))
+        definition = t.get("workflow_definition") or get_definition(
+            t.get("workflow"), legacy=True
+        )
+        workflow = WORKFLOWS[definition["handler"]](t, folder)
+        executor = executor_for(t.get("profile", {}).get("executor", "codex"))
+        session = executor(folder, stop, lambda m: store.event(key, m))
         thread_id = session.open(folder, t["thread_id"])
         update(key, thread_id=thread_id)
-        instructions = "\n\n".join(s["content"] for s in t["skills"])
+        instructions = "\n\n".join(
+            f"skills/{s['id']}/SKILL.md（相对路径均从此文件所在目录解析）\n{s['content']}"
+            if "files" in s
+            else s["content"]
+            for s in t["skills"]
+        )
         prompt = (
             f"研究目标：{t['goal']}\n本次指令：{message}\n已固定的 skills：\n{instructions}\n"
             f"附加输入：{json.dumps(t.get('inputs', {}), ensure_ascii=False)}\n"
             + workflow.instructions()
         )
+        if definition["instructions"]:
+            prompt += "\n工作流说明：\n" + definition["instructions"]
         outcomes = []
         for offset in range(t["max_rounds"]):
             if stop.is_set():
                 raise Cancelled()
             n = t["rounds"] + offset + 1
-            store.event(key, f"第 {n} 轮 · Codex 正在{workflow.label}")
+            store.event(key, f"第 {n} 轮 · {executor.name} 正在{workflow.label}")
             proposal = session.turn(thread_id, prompt, workflow.schema)
             if stop.is_set():
                 raise Cancelled()
@@ -178,7 +262,7 @@ def execute(key, message, stop):
                 pass
         with LOCK:
             if stop.is_set():
-                status, result = "cancelled", "任务已取消，已完成的回测已保存"
+                status, result = "cancelled", "任务已取消，已完成的交付物已保存"
             update(key, status=status, result=result)
             store.event(key, result)
             ACTIVE.pop(key, None)
